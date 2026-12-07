@@ -1,0 +1,6 @@
+{
+  "model": {
+    "type": "minecraft:model",
+    "model": "map_atlases:item/dummy_filled_map"
+  }
+}

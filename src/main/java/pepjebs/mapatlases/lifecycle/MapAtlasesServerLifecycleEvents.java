@@ -1,304 +1,240 @@
 package pepjebs.mapatlases.lifecycle;
 
-import io.netty.buffer.Unpooled;
-import net.fabricmc.fabric.api.networking.v1.PacketSender;
 import net.fabricmc.fabric.api.networking.v1.ServerPlayNetworking;
-import net.minecraft.item.FilledMapItem;
-import net.minecraft.item.ItemStack;
-import net.minecraft.item.Items;
-import net.minecraft.item.map.MapState;
-import net.minecraft.nbt.NbtCompound;
-import net.minecraft.network.PacketByteBuf;
-import net.minecraft.network.packet.Packet;
+import net.minecraft.core.component.DataComponents;
+import net.minecraft.network.protocol.Packet;
+import net.minecraft.network.protocol.game.ClientboundMapItemDataPacket;
+import net.minecraft.resources.ResourceKey;
 import net.minecraft.server.MinecraftServer;
-import net.minecraft.server.network.ServerPlayNetworkHandler;
-import net.minecraft.server.network.ServerPlayerEntity;
-import net.minecraft.sound.SoundCategory;
-import net.minecraft.util.Identifier;
-import net.minecraft.util.Pair;
-import net.minecraft.util.math.MathHelper;
+import net.minecraft.server.level.ServerLevel;
+import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.sounds.SoundSource;
+import net.minecraft.util.Mth;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.Items;
+import net.minecraft.world.item.MapItem;
+import net.minecraft.world.level.Level;
+import net.minecraft.world.level.saveddata.maps.MapDecoration;
+import net.minecraft.world.level.saveddata.maps.MapId;
+import net.minecraft.world.level.saveddata.maps.MapItemSavedData;
 import pepjebs.mapatlases.MapAtlasesMod;
-import pepjebs.mapatlases.item.MapAtlasItem;
-import pepjebs.mapatlases.networking.MapAtlasesInitAtlasS2CPacket;
-import pepjebs.mapatlases.networking.MapAtlasesOpenGUIC2SPacket;
+import pepjebs.mapatlases.item.AtlasContents;
+import pepjebs.mapatlases.networking.ActiveMapPayload;
+import pepjebs.mapatlases.networking.OpenAtlasPayload;
+import pepjebs.mapatlases.screen.AtlasMenuProvider;
 import pepjebs.mapatlases.utils.MapAtlasesAccessUtils;
 
-import java.util.*;
-import java.util.concurrent.Semaphore;
-import java.util.stream.Collectors;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.UUID;
 
 public class MapAtlasesServerLifecycleEvents {
 
-    public static final Identifier MAP_ATLAS_ACTIVE_STATE_CHANGE = new Identifier(
-            MapAtlasesMod.MOD_ID, "active_state_change");
+    /** What we last told each player's client, so it is only re-synced when something changes. */
+    private record SyncState(ServerPlayer player, ResourceKey<Level> dimension, int activeMapId) {}
 
-    // Used to prevent Map creation spam consuming all Empty Maps on auto-create
-    private static final Semaphore mutex = new Semaphore(1);
+    private static final Map<UUID, SyncState> playerSyncState = new HashMap<>();
 
-    // Holds the current MapState ID for each player
-    private static final Map<String, String> playerToActiveMapId = new HashMap<>();
+    // ================== Opening the atlas ==================
 
-    public static void openGuiEvent(
-            MinecraftServer server,
-            ServerPlayerEntity player,
-            ServerPlayNetworkHandler _handler,
-            PacketByteBuf buf,
-            PacketSender _responseSender) {
-        MapAtlasesOpenGUIC2SPacket p = new MapAtlasesOpenGUIC2SPacket();
-        p.read(buf);
-        server.execute(() -> {
-            ItemStack atlas = p.atlas;
-            player.openHandledScreen((MapAtlasItem) atlas.getItem());
-        });
-    }
-
-    public static void mapAtlasPlayerJoin(
-            ServerPlayNetworkHandler serverPlayNetworkHandler,
-            PacketSender _responseSender,
-            MinecraftServer _server
-    ) {
-        mapAtlasPlayerJoinImpl(serverPlayNetworkHandler.player);
-    }
-
-    public static void mapAtlasPlayerJoinImpl(
-            ServerPlayerEntity player
-    ) {
+    public static void openGuiEvent(OpenAtlasPayload payload, ServerPlayNetworking.Context context) {
+        ServerPlayer player = context.player();
         ItemStack atlas = MapAtlasesAccessUtils.getAtlasFromPlayerByConfig(player);
-        if (atlas.isEmpty()) return;
-        Map<String, MapState> mapInfos = MapAtlasesAccessUtils.getAllMapInfoFromAtlas(player.getWorld(), atlas);
-        for (Map.Entry<String, MapState> info : mapInfos.entrySet()) {
-            String mapId = info.getKey();
-            MapState state = info.getValue();
-            state.update(player, atlas);
-            state.getPlayerSyncData(player);
-            PacketByteBuf packetByteBuf = new PacketByteBuf(Unpooled.buffer());
-            (new MapAtlasesInitAtlasS2CPacket(mapId, state)).write(packetByteBuf);
-            ServerPlayNetworking.send(player, MapAtlasesInitAtlasS2CPacket.MAP_ATLAS_INIT, packetByteBuf);
+        if (AtlasMenuProvider.canOpen(atlas)) {
+            openAtlasScreen(player, atlas, false);
+        }
+    }
+
+    /**
+     * @param sendMaps true when the atlas isn't the player's own (a lectern), so their client won't have its maps yet
+     */
+    public static void openAtlasScreen(ServerPlayer player, ItemStack atlas, boolean sendMaps) {
+        if (!AtlasMenuProvider.canOpen(atlas)) return;
+        if (sendMaps) {
+            for (var info : MapAtlasesAccessUtils.getAllMapInfoFromAtlas(player.level(), atlas).entrySet()) {
+                sendFullMap(player, info.getKey(), info.getValue());
+            }
+        }
+        player.openMenu(new AtlasMenuProvider(atlas));
+    }
+
+    // ================== Syncing maps to the client ==================
+
+    public static void mapAtlasPlayerJoin(ServerPlayer player) {
+        // Make sure the next tick does a full sync
+        playerSyncState.remove(player.getUUID());
+    }
+
+    public static void forgetPlayer(ServerPlayer player) {
+        playerSyncState.remove(player.getUUID());
+    }
+
+    /** Send a map's full contents. The vanilla update packet only carries what changed since the last one. */
+    private static void sendFullMap(ServerPlayer player, int mapId, MapItemSavedData data) {
+        List<MapDecoration> decorations = new ArrayList<>();
+        data.getDecorations().forEach(decorations::add);
+        player.connection.send(new ClientboundMapItemDataPacket(new MapId(mapId), data.scale, data.locked, decorations,
+                new MapItemSavedData.MapPatch(0, 0, 128, 128, data.colors.clone())));
+    }
+
+    private static void sendAllMaps(ServerPlayer player, ItemStack atlas) {
+        for (var info : MapAtlasesAccessUtils.getAllMapInfoFromAtlas(player.level(), atlas).entrySet()) {
+            MapItemSavedData data = info.getValue();
+            data.tickCarriedBy(player, atlas, null);
+            data.getHoldingPlayer(player);
+            sendFullMap(player, info.getKey(), data);
         }
     }
 
     public static void mapAtlasServerTick(MinecraftServer server) {
-        ArrayList<String> seenPlayers = new ArrayList<>();
-        for (ServerPlayerEntity player : server.getPlayerManager().getPlayerList()) {
-            var playerName = player.getName().getString();
-            seenPlayers.add(playerName);
-            if (player.isRemoved() || player.isInTeleportationState() || player.isDisconnected()) continue;
+        Set<UUID> seenPlayers = new HashSet<>();
+        for (ServerPlayer player : server.getPlayerList().getPlayers()) {
+            seenPlayers.add(player.getUUID());
+            if (player.isRemoved() || player.hasDisconnected()) continue;
             ItemStack atlas = MapAtlasesAccessUtils.getAtlasFromPlayerByConfig(player);
-            if (atlas.isEmpty()) continue;
-            Map<String, MapState> currentMapInfos =
-                    MapAtlasesAccessUtils.getCurrentDimMapInfoFromAtlas(player.getWorld(), atlas);
-            Map.Entry<String, MapState> activeInfo = MapAtlasesAccessUtils.getActiveAtlasMapStateServer(
-                    currentMapInfos, player);
-            // changedMapState has non-null value if player has a new active Map ID
-            String changedMapState = relayActiveMapIdToPlayerClient(activeInfo, player);
-            if (activeInfo == null) {
-                maybeCreateNewMapEntry(player, atlas, 0, MathHelper.floor(player.getX()),
-                        MathHelper.floor(player.getZ()));
+            if (atlas.isEmpty()) {
+                deactivate(player);
                 continue;
             }
-            MapState activeState = activeInfo.getValue();
-
-            int playX = player.getBlockPos().getX();
-            int playZ = player.getBlockPos().getZ();
+            ServerLevel level = player.level();
+            Map<Integer, MapItemSavedData> currentMapInfos = MapAtlasesAccessUtils.getCurrentDimMapInfoFromAtlas(level, atlas);
+            Map.Entry<Integer, MapItemSavedData> activeInfo =
+                    MapAtlasesAccessUtils.getActiveAtlasMapStateServer(currentMapInfos, player);
+            relayActiveMapIdToPlayerClient(activeInfo, player, atlas);
+            if (activeInfo == null) {
+                maybeCreateNewMapEntry(player, atlas, 0, Mth.floor(player.getX()), Mth.floor(player.getZ()));
+                continue;
+            }
+            MapItemSavedData activeState = activeInfo.getValue();
+            int playX = player.blockPosition().getX();
+            int playZ = player.blockPosition().getZ();
             byte scale = activeState.scale;
             int scaleWidth = (1 << scale) * 128;
-            ArrayList<Pair<Integer, Integer>> discoveringEdges = getPlayerDiscoveringMapEdges(
-                    activeState.centerX,
-                    activeState.centerZ,
-                    scaleWidth,
-                    playX,
-                    playZ
-            );
+            List<int[]> discoveringEdges = getPlayerDiscoveringMapEdges(
+                    activeState.centerX, activeState.centerZ, scaleWidth, playX, playZ);
 
-            // Update Map states & colors
-            // updateColors is *easily* the most expensive function in the entire server tick
-            // As a result, we will only ever call updateColors twice per tick (same as vanilla's limit)
-            Map<String, MapState> nearbyExistentMaps = currentMapInfos.entrySet().stream()
-                    .filter(e -> discoveringEdges.stream()
-                            .anyMatch(edge -> edge.getLeft() == e.getValue().centerX
-                                    && edge.getLeft() == e.getValue().centerX))
-                    .collect(Collectors.toMap(Map.Entry::getKey, Map.Entry::getValue));
+            // Existing maps next to the player that they're about to walk into
+            List<MapItemSavedData> nearbyExistentMaps = currentMapInfos.values().stream()
+                    .filter(d -> discoveringEdges.stream().anyMatch(edge -> edge[0] == d.centerX && edge[1] == d.centerZ))
+                    .toList();
+            // Player markers + client sync for every map in this dimension
             for (var mapInfo : currentMapInfos.entrySet()) {
-                updateMapDataForPlayer(mapInfo, player, atlas);
+                updateMapDataForPlayer(mapInfo.getKey(), mapInfo.getValue(), player, atlas);
             }
+            // Updating map colours is the expensive part, so (like vanilla) only do two maps a tick
             updateMapColorsForPlayer(activeState, player);
             if (!nearbyExistentMaps.isEmpty()) {
-                updateMapColorsForPlayer(
-                        (MapState) nearbyExistentMaps.values().toArray()[server.getTicks() % nearbyExistentMaps.size()],
-                        player);
+                updateMapColorsForPlayer(nearbyExistentMaps.get(server.getTickCount() % nearbyExistentMaps.size()), player);
             }
 
-            // Create new Map entries
+            // Create new map entries as the player explores
             if (MapAtlasesMod.CONFIG != null && !MapAtlasesMod.CONFIG.enableEmptyMapEntryAndFill) continue;
-            boolean isPlayerOutsideAllMapRegions = MapAtlasesAccessUtils.distanceBetweenMapStateAndPlayer(
-                    activeState, player) > scaleWidth;
+            boolean isPlayerOutsideAllMapRegions =
+                    MapAtlasesAccessUtils.distanceBetweenMapStateAndPlayer(activeState, player) > scaleWidth;
             if (isPlayerOutsideAllMapRegions) {
-                maybeCreateNewMapEntry(player, atlas, scale, MathHelper.floor(player.getX()),
-                        MathHelper.floor(player.getZ()));
+                maybeCreateNewMapEntry(player, atlas, scale, Mth.floor(player.getX()), Mth.floor(player.getZ()));
             }
-            discoveringEdges.removeIf(e -> nearbyExistentMaps.values().stream().anyMatch(
-                    d -> d.centerX == e.getLeft() && d.centerZ == e.getRight()));
-            for (var p : discoveringEdges) {
-                maybeCreateNewMapEntry(player, atlas, scale, p.getLeft(), p.getRight());
+            discoveringEdges.removeIf(e -> nearbyExistentMaps.stream().anyMatch(d -> d.centerX == e[0] && d.centerZ == e[1]));
+            for (int[] p : discoveringEdges) {
+                maybeCreateNewMapEntry(player, atlas, scale, p[0], p[1]);
             }
         }
-        // Clean up disconnected players in server tick
-        // since when using Disconnect event, the tick will sometimes
-        // re-add the Player after they disconnect
-        playerToActiveMapId.keySet().removeIf(playerName -> !seenPlayers.contains(playerName));
+        playerSyncState.keySet().removeIf(uuid -> !seenPlayers.contains(uuid));
     }
 
-    private static void updateMapDataForPlayer(
-            Map.Entry<String, MapState> mapInfo,
-            ServerPlayerEntity player,
-            ItemStack atlas
-    ) {
-        mapInfo.getValue().update(player, atlas);
-        relayMapStateSyncToPlayerClient(mapInfo, player);
-    }
-
-    private static void updateMapColorsForPlayer(
-            MapState state,
-            ServerPlayerEntity player) {
-        ((FilledMapItem) Items.FILLED_MAP).updateColors(player.getWorld(), player, state);
-    }
-
-    public static void relayMapStateSyncToPlayerClient(
-            Map.Entry<String, MapState> mapInfo,
-            ServerPlayerEntity player
-    ) {
-        int mapId = MapAtlasesAccessUtils.getMapIntFromString(mapInfo.getKey());
-        Packet<?> p = null;
-        int tries = 0;
-        while (p == null && tries < 10) {
-            p = mapInfo.getValue().getPlayerMarkerPacket(mapId, player);
-            tries++;
-        }
-        if (p != null) {
-            PacketByteBuf packetByteBuf = new PacketByteBuf(Unpooled.buffer());
-            p.write(packetByteBuf);
-            ServerPlayNetworking.send(player, MapAtlasesInitAtlasS2CPacket.MAP_ATLAS_SYNC, packetByteBuf);
+    private static void updateMapDataForPlayer(int mapId, MapItemSavedData data, ServerPlayer player, ItemStack atlas) {
+        data.tickCarriedBy(player, atlas, null);
+        Packet<?> packet = data.getUpdatePacket(new MapId(mapId), player);
+        if (packet != null) {
+            player.connection.send(packet);
         }
     }
 
-    private static String relayActiveMapIdToPlayerClient(
-            Map.Entry<String, MapState> activeInfo,
-            ServerPlayerEntity player
-    ) {
-        String playerName = player.getName().getString();
-        String changedMapState = null;
-        if (activeInfo != null) {
-            boolean addingPlayer = !playerToActiveMapId.containsKey(playerName);
-            boolean activatingPlayer = playerToActiveMapId.get(playerName) == null;
-            // Players that pick up an atlas will need their MapStates initialized
-            if (addingPlayer || activatingPlayer) {
-                mapAtlasPlayerJoinImpl(player);
-            }
-            if (addingPlayer || activatingPlayer
-                    || activeInfo.getKey().compareTo(playerToActiveMapId.get(playerName)) != 0) {
-                changedMapState = playerToActiveMapId.get(playerName);
-                playerToActiveMapId.put(playerName, activeInfo.getKey());
-                PacketByteBuf packetByteBuf = new PacketByteBuf(Unpooled.buffer());
-                packetByteBuf.writeString(activeInfo.getKey());
-                ServerPlayNetworking.send(player,
-                        MapAtlasesServerLifecycleEvents.MAP_ATLAS_ACTIVE_STATE_CHANGE, packetByteBuf);
-            }
-        } else if (playerToActiveMapId.get(playerName) != null){
-            PacketByteBuf packetByteBuf = new PacketByteBuf(Unpooled.buffer());
-            packetByteBuf.writeString("null");
-            ServerPlayNetworking.send(player,
-                    MapAtlasesServerLifecycleEvents.MAP_ATLAS_ACTIVE_STATE_CHANGE, packetByteBuf);
-            playerToActiveMapId.put(playerName, null);
-        }
-        return changedMapState;
+    private static void updateMapColorsForPlayer(MapItemSavedData state, ServerPlayer player) {
+        ((MapItem) Items.FILLED_MAP).update(player.level(), player, state);
     }
 
-    private static void maybeCreateNewMapEntry(
-            ServerPlayerEntity player,
-            ItemStack atlas,
-            int scale,
-            int destX,
-            int destZ
-    ) {
-        List<Integer> mapIds = new ArrayList<>();
-        if (atlas.getNbt() != null) {
-            mapIds = Arrays.stream(
-                    atlas.getNbt().getIntArray(MapAtlasItem.MAP_LIST_NBT)).boxed().collect(Collectors.toList());
-        } else {
-            // If the Atlas is "inactive", give it a pity Empty Map count
-            NbtCompound defaultAtlasNbt = new NbtCompound();
-            if (MapAtlasesMod.CONFIG != null)
-                defaultAtlasNbt.putInt(MapAtlasItem.EMPTY_MAP_NBT, MapAtlasesMod.CONFIG.pityActivationMapCount);
-            else
-                defaultAtlasNbt.putInt(MapAtlasItem.EMPTY_MAP_NBT, 1);
-            atlas.setNbt(defaultAtlasNbt);
-        }
-        int emptyCount = MapAtlasesAccessUtils.getEmptyMapCountFromItemStack(atlas);
-        boolean bypassEmptyMaps = !MapAtlasesMod.CONFIG.requireEmptyMapsToExpand;
-        if (mutex.availablePermits() > 0
-                && (emptyCount > 0 || player.isCreative() || bypassEmptyMaps)) {
-            try {
-                mutex.acquire();
-
-                // Make the new map
-                if (!player.isCreative() && !bypassEmptyMaps) {
-                    atlas.getNbt().putInt(
-                            MapAtlasItem.EMPTY_MAP_NBT,
-                            atlas.getNbt().getInt(MapAtlasItem.EMPTY_MAP_NBT) - 1
-                    );
-                }
-                ItemStack newMap = FilledMapItem.createMap(
-                        player.getWorld(),
-                        destX,
-                        destZ,
-                        (byte) scale,
-                        true,
-                        false);
-                mapIds.add(FilledMapItem.getMapId(newMap));
-                atlas.getNbt().putIntArray(MapAtlasItem.MAP_LIST_NBT, mapIds);
-
-                // Play the sound
-                player.getWorld().playSound(null, player.getBlockPos(),
-                        MapAtlasesMod.ATLAS_CREATE_MAP_SOUND_EVENT,
-                        SoundCategory.PLAYERS, MapAtlasesMod.CONFIG.soundScalar, 1.0F);
-            } catch (InterruptedException e) {
-                MapAtlasesMod.LOGGER.warn(e);
-            } finally {
-                mutex.release();
-            }
+    private static void deactivate(ServerPlayer player) {
+        SyncState previous = playerSyncState.get(player.getUUID());
+        if (previous != null && previous.activeMapId() != -1) {
+            ServerPlayNetworking.send(player, new ActiveMapPayload(-1));
+            playerSyncState.put(player.getUUID(), new SyncState(player, previous.dimension(), -1));
         }
     }
 
-    private static ArrayList<Pair<Integer, Integer>> getPlayerDiscoveringMapEdges(
-            int xCenter,
-            int zCenter,
-            int width,
-            int xPlayer,
-            int zPlayer) {
+    private static void relayActiveMapIdToPlayerClient(
+            Map.Entry<Integer, MapItemSavedData> activeInfo, ServerPlayer player, ItemStack atlas) {
+        int activeId = activeInfo != null ? activeInfo.getKey() : -1;
+        SyncState previous = playerSyncState.get(player.getUUID());
+        // A new client level (join, respawn, dimension change) or a newly picked-up atlas needs every map again
+        boolean needsFullSync = previous == null
+                || previous.player() != player
+                || !previous.dimension().equals(player.level().dimension())
+                || (previous.activeMapId() == -1 && activeId != -1);
+        if (needsFullSync && activeId != -1) {
+            sendAllMaps(player, atlas);
+        }
+        if (previous == null || needsFullSync || previous.activeMapId() != activeId) {
+            ServerPlayNetworking.send(player, new ActiveMapPayload(activeId));
+        }
+        playerSyncState.put(player.getUUID(), new SyncState(player, player.level().dimension(), activeId));
+    }
+
+    private static void maybeCreateNewMapEntry(ServerPlayer player, ItemStack atlas, int scale, int destX, int destZ) {
+        AtlasContents contents = MapAtlasesAccessUtils.getContents(atlas);
+        if (contents == null) {
+            // An "inactive" atlas gets some free empty maps when first used
+            int pity = MapAtlasesMod.CONFIG != null ? MapAtlasesMod.CONFIG.pityActivationMapCount : 1;
+            contents = new AtlasContents(List.of(), pity);
+            MapAtlasesAccessUtils.setContents(atlas, contents);
+        }
+        boolean bypassEmptyMaps = MapAtlasesMod.CONFIG != null && !MapAtlasesMod.CONFIG.requireEmptyMapsToExpand;
+        if (contents.emptyMaps() <= 0 && !player.isCreative() && !bypassEmptyMaps) return;
+        if (!player.isCreative() && !bypassEmptyMaps) {
+            contents = contents.withEmptyMaps(contents.emptyMaps() - 1);
+        }
+        ItemStack newMap = MapItem.create(player.level(), destX, destZ, (byte) scale, true, false);
+        MapId newId = newMap.get(DataComponents.MAP_ID);
+        if (newId == null) return;
+        MapAtlasesAccessUtils.setContents(atlas, contents.withMapAdded(newId.id()));
+        MapItemSavedData data = MapAtlasesAccessUtils.getMapData(player.level(), newId.id());
+        if (data != null) {
+            data.tickCarriedBy(player, atlas, null);
+            data.getHoldingPlayer(player);
+            sendFullMap(player, newId.id(), data);
+        }
+        player.level().playSound(null, player.blockPosition(), MapAtlasesMod.ATLAS_CREATE_MAP_SOUND_EVENT,
+                SoundSource.PLAYERS, MapAtlasesMod.soundScalar(), 1.0F);
+    }
+
+    /** Centres of the neighbouring maps whose area the player is about to reach. */
+    private static List<int[]> getPlayerDiscoveringMapEdges(int xCenter, int zCenter, int width, int xPlayer, int zPlayer) {
         int halfWidth = width / 2;
-        ArrayList<Pair<Integer, Integer>> results = new ArrayList<>();
+        List<int[]> results = new ArrayList<>();
         for (int i = -1; i < 2; i++) {
             for (int j = -1; j < 2; j++) {
-                if (i != 0 || j != 0) {
-                    int qI = xCenter;
-                    int qJ = zCenter;
-                    if (i == -1 && xPlayer - 128 < xCenter - halfWidth) {
-                        qI -= width;
-                    } else if (i == 1 && xPlayer + 128 > xCenter + halfWidth) {
-                        qI += width;
-                    }
-                    if (j == -1 && zPlayer - 128 < zCenter - halfWidth) {
-                        qJ -= width;
-                    } else if (j == 1 && zPlayer + 128 > zCenter + halfWidth) {
-                        qJ += width;
-                    }
-                    // Some lambda bullshit
-                    int finalQI = qI;
-                    int finalQJ = qJ;
-                    if ((qI != xCenter || qJ != zCenter) && results.stream()
-                            .noneMatch(p -> p.getLeft() == finalQI && p.getRight() == finalQJ)) {
-                        results.add(new Pair<>(qI, qJ));
-                    }
+                if (i == 0 && j == 0) continue;
+                int qI = xCenter;
+                int qJ = zCenter;
+                if (i == -1 && xPlayer - 128 < xCenter - halfWidth) {
+                    qI -= width;
+                } else if (i == 1 && xPlayer + 128 > xCenter + halfWidth) {
+                    qI += width;
+                }
+                if (j == -1 && zPlayer - 128 < zCenter - halfWidth) {
+                    qJ -= width;
+                } else if (j == 1 && zPlayer + 128 > zCenter + halfWidth) {
+                    qJ += width;
+                }
+                int finalQI = qI;
+                int finalQJ = qJ;
+                if ((qI != xCenter || qJ != zCenter)
+                        && results.stream().noneMatch(p -> p[0] == finalQI && p[1] == finalQJ)) {
+                    results.add(new int[]{qI, qJ});
                 }
             }
         }

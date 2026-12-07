@@ -1,67 +1,45 @@
 package pepjebs.mapatlases.recipe;
 
-import net.minecraft.inventory.CraftingInventory;
-import net.minecraft.inventory.RecipeInputInventory;
-import net.minecraft.item.ItemStack;
-import net.minecraft.item.Items;
-import net.minecraft.recipe.RecipeSerializer;
-import net.minecraft.recipe.SpecialCraftingRecipe;
-import net.minecraft.recipe.book.CraftingRecipeCategory;
-import net.minecraft.registry.DynamicRegistryManager;
-import net.minecraft.util.Identifier;
-import net.minecraft.util.collection.DefaultedList;
-import net.minecraft.util.math.random.Random;
-import net.minecraft.world.World;
+import com.mojang.serialization.MapCodec;
+import net.minecraft.core.NonNullList;
+import net.minecraft.network.codec.StreamCodec;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.Items;
+import net.minecraft.world.item.crafting.CraftingInput;
+import net.minecraft.world.item.crafting.CustomRecipe;
+import net.minecraft.world.item.crafting.RecipeSerializer;
+import net.minecraft.world.level.Level;
 import pepjebs.mapatlases.MapAtlasesMod;
-import pepjebs.mapatlases.item.MapAtlasItem;
+import pepjebs.mapatlases.item.AtlasContents;
 import pepjebs.mapatlases.utils.MapAtlasesAccessUtils;
 
-import java.util.Arrays;
+import java.util.ArrayList;
 import java.util.List;
-import java.util.stream.Collectors;
 
-public class MapAtlasesCutExistingRecipe extends SpecialCraftingRecipe {
+/** Atlas + shears -> the atlas's last filled map (or an empty map); the atlas stays in the grid. */
+public class MapAtlasesCutExistingRecipe extends CustomRecipe {
 
-    public MapAtlasesCutExistingRecipe(CraftingRecipeCategory category) {
-        super(category);
+    public static final MapAtlasesCutExistingRecipe INSTANCE = new MapAtlasesCutExistingRecipe();
+    public static final RecipeSerializer<MapAtlasesCutExistingRecipe> SERIALIZER =
+            new RecipeSerializer<>(MapCodec.unit(INSTANCE), StreamCodec.unit(INSTANCE));
+
+    @Override
+    public boolean matches(CraftingInput input, Level level) {
+        List<ItemStack> stacks = RecipeUtils.nonEmpty(input);
+        if (stacks.size() != 2) return false;
+        ItemStack atlas = stacks.stream().filter(s -> s.is(MapAtlasesMod.MAP_ATLAS)).findFirst().orElse(ItemStack.EMPTY);
+        ItemStack shears = stacks.stream().filter(s -> s.is(Items.SHEARS)).findFirst().orElse(ItemStack.EMPTY);
+        if (atlas.isEmpty() || shears.isEmpty() || shears.getDamageValue() >= shears.getMaxDamage() - 1) return false;
+        return MapAtlasesAccessUtils.hasAnyMap(atlas) || MapAtlasesAccessUtils.getEmptyMapCountFromItemStack(atlas) > 0;
     }
 
     @Override
-    public boolean matches(RecipeInputInventory inv, World world) {
-        ItemStack atlas = ItemStack.EMPTY;
-        ItemStack shears = ItemStack.EMPTY;
-        int size = 0;
-        for(int i = 0; i < inv.size(); i++) {
-            if (!inv.getStack(i).isEmpty()) {
-                size++;
-                if (inv.getStack(i).getItem() == MapAtlasesMod.MAP_ATLAS) {
-                    atlas = inv.getStack(i);
-                } else if (inv.getStack(i).getItem() == Items.SHEARS) {
-                    shears = inv.getStack(i);
-                }
-            }
-        }
-        return !atlas.isEmpty() && !shears.isEmpty() && shears.getDamage() < shears.getMaxDamage() - 1 && size == 2;
-    }
-
-    @Override
-    public ItemStack craft(RecipeInputInventory inv, DynamicRegistryManager registryManager) {
-        ItemStack atlas = ItemStack.EMPTY;
-        for(int i = 0; i < inv.size(); i++) {
-            if (!inv.getStack(i).isEmpty()) {
-                if (inv.getStack(i).getItem() == MapAtlasesMod.MAP_ATLAS) {
-                    atlas = inv.getStack(i);
-                }
-            }
-        }
-        if (atlas.getNbt() == null) return ItemStack.EMPTY;
-        if (MapAtlasesAccessUtils.hasAnyMap(atlas)) {
-            List<Integer> mapIds = Arrays.stream(atlas.getNbt()
-                    .getIntArray(MapAtlasItem.MAP_LIST_NBT)).boxed().collect(Collectors.toList());
-            if (mapIds.size() > 0) {
-                int lastId = mapIds.remove(mapIds.size() - 1);
-                return MapAtlasesAccessUtils.createMapItemStackFromId(lastId);
-            }
+    public ItemStack assemble(CraftingInput input) {
+        ItemStack atlas = RecipeUtils.nonEmpty(input).stream()
+                .filter(s -> s.is(MapAtlasesMod.MAP_ATLAS)).findFirst().orElse(ItemStack.EMPTY);
+        List<Integer> mapIds = MapAtlasesAccessUtils.getMapIdsFromItemStack(atlas);
+        if (!mapIds.isEmpty()) {
+            return MapAtlasesAccessUtils.createMapItemStackFromId(mapIds.getLast());
         }
         if (MapAtlasesAccessUtils.getEmptyMapCountFromItemStack(atlas) > 0) {
             return new ItemStack(Items.MAP);
@@ -70,45 +48,34 @@ public class MapAtlasesCutExistingRecipe extends SpecialCraftingRecipe {
     }
 
     @Override
-    public DefaultedList<ItemStack> getRemainder(RecipeInputInventory inv) {
-        DefaultedList<ItemStack> list = DefaultedList.of();
-        for(int i = 0; i < inv.size(); i++) {
-            ItemStack cur = inv.getStack(i).copy();
-            if (cur.getItem() == Items.SHEARS) {
-                cur.damage(1, Random.create(), null);
-            } else if (cur.getItem() == MapAtlasesMod.MAP_ATLAS && cur.getNbt() != null) {
-                boolean didRemoveFilled = false;
-                if (MapAtlasesAccessUtils.hasAnyMap(cur)) {
-                    List<Integer> mapIds = Arrays.stream(cur.getNbt()
-                            .getIntArray(MapAtlasItem.MAP_LIST_NBT)).boxed().collect(Collectors.toList());
-                    if (mapIds.size() > 0) {
-                        mapIds.remove(mapIds.size() - 1);
-                        cur.getNbt().putIntArray(MapAtlasItem.MAP_LIST_NBT, mapIds);
-                        didRemoveFilled = true;
-                    }
-
+    public NonNullList<ItemStack> getRemainingItems(CraftingInput input) {
+        NonNullList<ItemStack> list = NonNullList.withSize(input.size(), ItemStack.EMPTY);
+        for (int i = 0; i < input.size(); i++) {
+            ItemStack cur = input.getItem(i);
+            if (cur.is(Items.SHEARS)) {
+                ItemStack shears = cur.copy();
+                shears.setDamageValue(shears.getDamageValue() + 1);
+                list.set(i, shears);
+            } else if (cur.is(MapAtlasesMod.MAP_ATLAS)) {
+                ItemStack atlas = cur.copyWithCount(1);
+                AtlasContents contents = MapAtlasesAccessUtils.getContentsOrEmpty(atlas);
+                if (!contents.mapIds().isEmpty()) {
+                    List<Integer> ids = new ArrayList<>(contents.mapIds());
+                    ids.removeLast();
+                    contents = contents.withMapIds(ids);
+                } else {
+                    int multiplier = MapAtlasesMod.CONFIG != null ? MapAtlasesMod.CONFIG.mapEntryValueMultiplier : 1;
+                    contents = contents.withEmptyMaps(contents.emptyMaps() - multiplier);
                 }
-                if (MapAtlasesAccessUtils.getEmptyMapCountFromItemStack(cur) > 0 && !didRemoveFilled) {
-                    int multiplier = 1;
-                    if (MapAtlasesMod.CONFIG != null) {
-                        multiplier = MapAtlasesMod.CONFIG.mapEntryValueMultiplier;
-                    }
-                    int amountToSet = Math.max(cur.getNbt().getInt(MapAtlasItem.EMPTY_MAP_NBT) - multiplier, 0);
-                    cur.getNbt().putInt(MapAtlasItem.EMPTY_MAP_NBT, amountToSet);
-                }
+                MapAtlasesAccessUtils.setContents(atlas, contents);
+                list.set(i, atlas);
             }
-            list.add(cur);
         }
         return list;
     }
 
     @Override
-    public boolean fits(int width, int height) {
-        return width + height >= 2;
-    }
-
-    @Override
-    public RecipeSerializer<?> getSerializer() {
-        return MapAtlasesMod.MAP_ATLAS_CUT_RECIPE;
+    public RecipeSerializer<MapAtlasesCutExistingRecipe> getSerializer() {
+        return SERIALIZER;
     }
 }

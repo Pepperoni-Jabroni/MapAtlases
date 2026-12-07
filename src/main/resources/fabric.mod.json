@@ -2,7 +2,6 @@
   "schemaVersion": 1,
   "id": "map_atlases",
   "version": "${version}",
-
   "name": "Map Atlases",
   "description": "A vanilla-friendly mini-map/world-map mod using vanilla Maps!",
   "icon": "assets/map_atlases/icon.png",
@@ -14,24 +13,31 @@
     "sources": "https://github.com/Pepperoni-Jabroni/MapAtlases",
     "issues": "https://github.com/Pepperoni-Jabroni/MapAtlases/issues"
   },
-
   "license": "GPL-3.0",
-
   "environment": "*",
   "entrypoints": {
-    "main": ["pepjebs.mapatlases.MapAtlasesMod"],
-    "client": ["pepjebs.mapatlases.client.MapAtlasesClient"],
-    "modmenu": ["pepjebs.mapatlases.config.MapAtlasesModMenuApiImpl"]
+    "main": [
+      "pepjebs.mapatlases.MapAtlasesMod"
+    ],
+    "client": [
+      "pepjebs.mapatlases.client.MapAtlasesClient"
+    ],
+    "modmenu": [
+      "pepjebs.mapatlases.config.MapAtlasesModMenuApiImpl"
+    ]
   },
   "mixins": [
     "mapatlases.mixins.json"
   ],
-  "accessWidener": "mapatlases.accesswidener",
-
+  "accessWidener": "mapatlases.classtweaker",
   "depends": {
-    "fabricloader": ">=0.15.9",
-    "fabric": "*",
-    "minecraft": ["1.20.4", "1.20.5"],
-    "java": ">=17"
+    "fabricloader": ">=0.20.1",
+    "fabric-api": "*",
+    "minecraft": "~26.3",
+    "java": ">=25"
+  },
+  "suggests": {
+    "modmenu": "*",
+    "trinkets": "*"
   }
 }

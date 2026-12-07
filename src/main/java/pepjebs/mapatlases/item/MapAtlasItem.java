@@ -1,55 +1,32 @@
 package pepjebs.mapatlases.item;
 
-import com.mojang.datafixers.util.Pair;
-import net.fabricmc.fabric.api.screenhandler.v1.ExtendedScreenHandlerFactory;
-import net.minecraft.block.BlockState;
-import net.minecraft.block.Blocks;
-import net.minecraft.block.LecternBlock;
-import net.minecraft.block.entity.BlockEntity;
-import net.minecraft.block.entity.LecternBlockEntity;
-import net.minecraft.client.item.TooltipContext;
-import net.minecraft.entity.player.PlayerEntity;
-import net.minecraft.entity.player.PlayerInventory;
-import net.minecraft.item.Item;
-import net.minecraft.item.ItemStack;
-import net.minecraft.item.ItemUsageContext;
-import net.minecraft.item.map.MapState;
-import net.minecraft.network.PacketByteBuf;
-import net.minecraft.registry.tag.BlockTags;
-import net.minecraft.screen.ScreenHandler;
-import net.minecraft.server.network.ServerPlayerEntity;
-import net.minecraft.state.property.BooleanProperty;
-import net.minecraft.text.MutableText;
-import net.minecraft.text.Text;
-import net.minecraft.text.TranslatableTextContent;
-import net.minecraft.util.ActionResult;
-import net.minecraft.util.Formatting;
-import net.minecraft.util.Hand;
-import net.minecraft.util.TypedActionResult;
-import net.minecraft.util.hit.HitResult;
-import net.minecraft.util.math.BlockPos;
-import net.minecraft.world.World;
-import org.jetbrains.annotations.Nullable;
+import net.minecraft.ChatFormatting;
+import net.minecraft.network.chat.Component;
+import net.minecraft.server.level.ServerLevel;
+import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.tags.BlockTags;
+import net.minecraft.world.InteractionHand;
+import net.minecraft.world.InteractionResult;
+import net.minecraft.world.entity.player.Player;
+import net.minecraft.world.item.Item;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.TooltipFlag;
+import net.minecraft.world.item.component.TooltipDisplay;
+import net.minecraft.world.item.context.UseOnContext;
+import net.minecraft.world.level.Level;
+import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.saveddata.maps.MapId;
+import net.minecraft.world.level.saveddata.maps.MapItemSavedData;
 import pepjebs.mapatlases.MapAtlasesMod;
-import pepjebs.mapatlases.client.MapAtlasesClient;
 import pepjebs.mapatlases.lifecycle.MapAtlasesServerLifecycleEvents;
-import pepjebs.mapatlases.screen.MapAtlasesAtlasOverviewScreenHandler;
 import pepjebs.mapatlases.utils.MapAtlasesAccessUtils;
 
-import java.util.Arrays;
-import java.util.HashMap;
-import java.util.List;
-import java.util.Map;
+import java.util.function.Consumer;
 
-public class MapAtlasItem extends Item implements ExtendedScreenHandlerFactory {
+public class MapAtlasItem extends Item {
 
-    public static final String EMPTY_MAP_NBT = "empty";
-    public static final String MAP_LIST_NBT = "maps";
-
-    public static final BooleanProperty HAS_ATLAS = BooleanProperty.of("has_atlas");
-
-    public MapAtlasItem(Settings settings) {
-        super(settings);
+    public MapAtlasItem(Properties properties) {
+        super(properties);
     }
 
     public static int getMaxMapCount() {
@@ -60,183 +37,72 @@ public class MapAtlasItem extends Item implements ExtendedScreenHandlerFactory {
     }
 
     @Override
-    public void appendTooltip(ItemStack stack, @Nullable World world, List<Text> tooltip, TooltipContext context) {
-        super.appendTooltip(stack, world, tooltip, context);
-
-        if (world != null && world.isClient) {
-            int mapSize = MapAtlasesAccessUtils.getMapCountFromItemStack(stack);
-            int empties = MapAtlasesAccessUtils.getEmptyMapCountFromItemStack(stack);
-            if (getMaxMapCount() != -1 && mapSize + empties >= getMaxMapCount()) {
-                tooltip.add(Text.translatable("item.map_atlases.atlas.tooltip_full", "", null)
-                        .formatted(Formatting.ITALIC).formatted(Formatting.GRAY));
+    public void appendHoverText(ItemStack stack, TooltipContext context, TooltipDisplay display,
+                                Consumer<Component> builder, TooltipFlag flag) {
+        super.appendHoverText(stack, context, display, builder, flag);
+        AtlasContents contents = MapAtlasesAccessUtils.getContents(stack);
+        int mapSize = contents != null ? contents.mapCount() : 0;
+        int empties = contents != null ? contents.emptyMaps() : 0;
+        if (getMaxMapCount() != -1 && mapSize + empties >= getMaxMapCount()) {
+            builder.accept(Component.translatable("item.map_atlases.atlas.tooltip_full")
+                    .withStyle(ChatFormatting.ITALIC, ChatFormatting.GRAY));
+        }
+        builder.accept(Component.translatable("item.map_atlases.atlas.tooltip_1", mapSize)
+                .withStyle(ChatFormatting.GRAY));
+        if (MapAtlasesMod.CONFIG == null
+                || (MapAtlasesMod.CONFIG.requireEmptyMapsToExpand && MapAtlasesMod.CONFIG.enableEmptyMapEntryAndFill)) {
+            // An inactive atlas shows how many empty maps it *would* get when activated
+            if (contents == null && MapAtlasesMod.CONFIG != null) {
+                empties = MapAtlasesMod.CONFIG.pityActivationMapCount;
             }
-            tooltip.add(Text.translatable("item.map_atlases.atlas.tooltip_1", mapSize)
-                    .formatted(Formatting.GRAY));
-            if (MapAtlasesMod.CONFIG == null || (MapAtlasesMod.CONFIG.requireEmptyMapsToExpand && MapAtlasesMod.CONFIG.enableEmptyMapEntryAndFill)) {
-                // If there's no maps & no empty maps, the atlas is "inactive", so display how many empty maps
-                // they *would* receive if they activated the atlas
-                if (stack.getNbt() == null && MapAtlasesMod.CONFIG != null) {
-                    empties = MapAtlasesMod.CONFIG.pityActivationMapCount;
-                }
-                tooltip.add(Text.translatable("item.map_atlases.atlas.tooltip_2", empties)
-                        .formatted(Formatting.GRAY));
-            }
-
-            int[] mapIds = MapAtlasesAccessUtils.getMapIdsFromItemStack(stack);
-            MapState mapState = null;
-            // The client may not know about every map in the atlas if it has
-            // never been used, so we check them all until we find a valid one.
-            for (int i=0; i<mapIds.length; ++i){
-                mapState = world.getMapState("map_"+String.valueOf(mapIds[i]));
-                if (mapState != null) break;
-            }
-
-            if (mapState != null){
-                tooltip.add(Text.translatable("item.map_atlases.atlas.tooltip_3", 1 << mapState.scale)
-                        .formatted(Formatting.GRAY));
-            }
-            else if (mapIds.length > 0){
-                tooltip.add(Text.translatable("item.map_atlases.atlas.tooltip_unknown_scale").formatted(Formatting.GRAY));
-            }
+            builder.accept(Component.translatable("item.map_atlases.atlas.tooltip_2", empties)
+                    .withStyle(ChatFormatting.GRAY));
+        }
+        if (contents == null || contents.mapIds().isEmpty()) return;
+        // The client may not know about every map in the atlas, so use the first one it knows
+        MapItemSavedData data = null;
+        for (int id : contents.mapIds()) {
+            data = context.mapData(new MapId(id));
+            if (data != null) break;
+        }
+        if (data != null) {
+            builder.accept(Component.translatable("item.map_atlases.atlas.tooltip_3", 1 << data.scale)
+                    .withStyle(ChatFormatting.GRAY));
+        } else {
+            builder.accept(Component.translatable("item.map_atlases.atlas.tooltip_unknown_scale")
+                    .withStyle(ChatFormatting.GRAY));
         }
     }
 
     @Override
-    public TypedActionResult<ItemStack> use(World world, PlayerEntity player, Hand hand) {
-        ItemStack atlas = player.getStackInHand(hand);
-        if (MapAtlasesAccessUtils.hasAnyMap(atlas)){
-            openHandledAtlasScreen(world, player);
-            return TypedActionResult.consume(atlas);
+    public InteractionResult use(Level level, Player player, InteractionHand hand) {
+        ItemStack atlas = player.getItemInHand(hand);
+        if (!MapAtlasesAccessUtils.hasAnyMap(atlas)) return InteractionResult.PASS;
+        if (player instanceof ServerPlayer serverPlayer) {
+            MapAtlasesServerLifecycleEvents.openAtlasScreen(serverPlayer, atlas, false);
         }
-        else
-            return TypedActionResult.pass(atlas);
-    }
-
-    public void openHandledAtlasScreen(World world, PlayerEntity player) {
-        player.openHandledScreen(this);
+        return InteractionResult.CONSUME;
     }
 
     @Override
-    public Text getDisplayName() {
-        return Text.translatable(getTranslationKey());
-    }
-
-    @Nullable
-    @Override
-    public ScreenHandler createMenu(int syncId, PlayerInventory inv, PlayerEntity player) {
-        ItemStack atlas = getAtlasFromLookingLectern(player);
-        if (atlas.isEmpty()) {
-            atlas = MapAtlasesAccessUtils.getAtlasFromPlayerByConfig(player);
+    public InteractionResult useOn(UseOnContext context) {
+        if (context.getPlayer() == null || !MapAtlasesAccessUtils.hasAnyMap(context.getItemInHand())) {
+            return super.useOn(context);
         }
-        Map<Integer, Pair<String,List<Integer>>> idsToCenters = new HashMap<>();
-        Map<String, MapState> mapInfos = MapAtlasesAccessUtils.getAllMapInfoFromAtlas(player.getWorld(), atlas);
-        for (Map.Entry<String, MapState> state : mapInfos.entrySet()) {
-            var id = MapAtlasesAccessUtils.getMapIntFromString(state.getKey());
-            var centers = Arrays.asList(state.getValue().centerX, state.getValue().centerZ);
-            var dimStr = MapAtlasesAccessUtils.getMapStateDimKey(state.getValue());
-            idsToCenters.put(id, new Pair<>(dimStr, centers));
-        }
-        var currentIds = MapAtlasesAccessUtils.getCurrentDimMapInfoFromAtlas(player.getWorld(), atlas);
-        // TODO: Sometimes throws bc of null when opening Lectern
-        String centerMap = MapAtlasesAccessUtils
-                .getActiveAtlasMapStateServer(currentIds, (ServerPlayerEntity) player).getKey();
-        int atlasScale = MapAtlasesAccessUtils.getAtlasBlockScale(player.getWorld(), atlas);
-        return new MapAtlasesAtlasOverviewScreenHandler(syncId, inv, idsToCenters, atlas, centerMap, atlasScale);
-    }
-
-    public ItemStack getAtlasFromLookingLectern(PlayerEntity player) {
-        HitResult h = player.raycast(10, 1, false);
-        if (h.getType() == HitResult.Type.BLOCK) {
-            BlockEntity e = player.getWorld().getBlockEntity(BlockPos.ofFloored(h.getPos()));
-            if (e instanceof LecternBlockEntity) {
-                ItemStack book = ((LecternBlockEntity) e).getBook();
-                if (book.getItem() == MapAtlasesMod.MAP_ATLAS) {
-                    return book;
+        Level level = context.getLevel();
+        BlockState blockState = level.getBlockState(context.getClickedPos());
+        if (blockState.is(BlockTags.BANNERS)) {
+            // Mark the banner on the map you're standing in
+            if (level instanceof ServerLevel serverLevel) {
+                var active = MapAtlasesAccessUtils.getActiveAtlasMapStateServer(
+                        MapAtlasesAccessUtils.getCurrentDimMapInfoFromAtlas(serverLevel, context.getItemInHand()),
+                        context.getPlayer());
+                if (active == null || !active.getValue().toggleBanner(level, context.getClickedPos())) {
+                    return InteractionResult.FAIL;
                 }
             }
+            return InteractionResult.SUCCESS;
         }
-        return ItemStack.EMPTY;
-    }
-
-    private void sendPlayerLecternAtlasData(ServerPlayerEntity serverPlayerEntity, ItemStack atlas){
-        // Send player all MapStates
-        var states =
-                MapAtlasesAccessUtils.getAllMapInfoFromAtlas(serverPlayerEntity.getWorld(), atlas);
-        for (var state : states.entrySet()) {
-            state.getValue().getPlayerSyncData(serverPlayerEntity);
-            MapAtlasesServerLifecycleEvents.relayMapStateSyncToPlayerClient(state, serverPlayerEntity);
-        }
-    }
-
-    @Override
-    public void writeScreenOpeningData(ServerPlayerEntity serverPlayerEntity, PacketByteBuf packetByteBuf) {
-        ItemStack atlas = getAtlasFromLookingLectern(serverPlayerEntity);
-        if (atlas.isEmpty()) {
-            atlas = MapAtlasesAccessUtils.getAtlasFromPlayerByConfig(serverPlayerEntity);
-        } else {
-            sendPlayerLecternAtlasData(serverPlayerEntity, atlas);
-        }
-        if (atlas.isEmpty()) return;
-        var mapInfos = MapAtlasesAccessUtils.getAllMapInfoFromAtlas(
-                serverPlayerEntity.getWorld(), atlas);
-        var currentInfos = MapAtlasesAccessUtils.getCurrentDimMapInfoFromAtlas(
-                serverPlayerEntity.getWorld(), atlas);
-        String centerMap = MapAtlasesAccessUtils
-                .getActiveAtlasMapStateServer(currentInfos, serverPlayerEntity).getKey();
-        int atlasScale = MapAtlasesAccessUtils.getAtlasBlockScale(serverPlayerEntity.getWorld(), atlas);
-        packetByteBuf.writeItemStack(atlas);
-        packetByteBuf.writeString(centerMap);
-        packetByteBuf.writeInt(atlasScale);
-        packetByteBuf.writeInt(mapInfos.size());
-        for (Map.Entry<String, MapState> state : mapInfos.entrySet()) {
-            packetByteBuf.writeInt(MapAtlasesAccessUtils.getMapIntFromString(state.getKey()));
-            packetByteBuf.writeString(MapAtlasesAccessUtils.getMapStateDimKey(state.getValue()));
-            packetByteBuf.writeInt(state.getValue().centerX);
-            packetByteBuf.writeInt(state.getValue().centerZ);
-        }
-    }
-
-    public ActionResult useOnBlock(ItemUsageContext context) {
-        if (context.getPlayer() == null
-        || (context.getWorld() == null)
-        || (context.getStack() == null)
-        || (context.getBlockPos() == null)
-        || (!MapAtlasesAccessUtils.hasAnyMap(context.getStack()))
-        ) {
-            return super.useOnBlock(context);
-        }
-        BlockState blockState = context.getWorld().getBlockState(context.getBlockPos());
-        if (blockState.isOf(Blocks.LECTERN)) {
-            boolean didPut = LecternBlock.putBookIfAbsent(
-                    context.getPlayer(),
-                    context.getWorld(),
-                    context.getBlockPos(),
-                    blockState,
-                    context.getStack()
-            );
-            if (!didPut) {
-                return ActionResult.PASS;
-            }
-            blockState = context.getWorld().getBlockState(context.getBlockPos());
-            LecternBlock.setHasBook(
-                    context.getPlayer(), context.getWorld(), context.getBlockPos(), blockState, true);
-            context.getWorld().setBlockState(context.getBlockPos(), blockState.with(HAS_ATLAS, true));
-            return ActionResult.success(context.getWorld().isClient);
-        } if (blockState.isIn(BlockTags.BANNERS)) {
-            if (!context.getWorld().isClient) {
-                Map<String, MapState> currentDimMapInfos = MapAtlasesAccessUtils.getCurrentDimMapInfoFromAtlas(
-                        context.getWorld(), context.getStack());
-                MapState mapState = MapAtlasesAccessUtils.getActiveAtlasMapStateServer(
-                        currentDimMapInfos, (ServerPlayerEntity) context.getPlayer()).getValue();
-                if (mapState == null)
-                    return ActionResult.FAIL;
-                boolean didAdd = mapState.addBanner(context.getWorld(), context.getBlockPos());
-                if (!didAdd)
-                    return ActionResult.FAIL;
-            }
-            return ActionResult.success(context.getWorld().isClient);
-        } else {
-            return super.useOnBlock(context);
-        }
+        return super.useOn(context);
     }
 }

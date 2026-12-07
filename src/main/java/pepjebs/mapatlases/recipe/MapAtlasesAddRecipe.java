@@ -1,148 +1,88 @@
 package pepjebs.mapatlases.recipe;
 
-import com.google.common.primitives.Ints;
-import net.minecraft.inventory.CraftingInventory;
-import net.minecraft.inventory.RecipeInputInventory;
-import net.minecraft.item.FilledMapItem;
-import net.minecraft.item.Item;
-import net.minecraft.item.ItemStack;
-import net.minecraft.item.Items;
-import net.minecraft.item.map.MapState;
-import net.minecraft.nbt.NbtCompound;
-import net.minecraft.recipe.RecipeSerializer;
-import net.minecraft.recipe.SpecialCraftingRecipe;
-import net.minecraft.recipe.book.CraftingRecipeCategory;
-import net.minecraft.registry.DynamicRegistryManager;
-import net.minecraft.util.Identifier;
-import net.minecraft.world.World;
+import com.mojang.serialization.MapCodec;
+import net.minecraft.core.component.DataComponents;
+import net.minecraft.network.codec.StreamCodec;
+import net.minecraft.world.item.Item;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.Items;
+import net.minecraft.world.item.MapItem;
+import net.minecraft.world.item.crafting.CraftingInput;
+import net.minecraft.world.item.crafting.CustomRecipe;
+import net.minecraft.world.item.crafting.RecipeSerializer;
+import net.minecraft.world.level.Level;
+import net.minecraft.world.level.saveddata.maps.MapId;
+import net.minecraft.world.level.saveddata.maps.MapItemSavedData;
 import pepjebs.mapatlases.MapAtlasesMod;
+import pepjebs.mapatlases.item.AtlasContents;
 import pepjebs.mapatlases.item.MapAtlasItem;
 import pepjebs.mapatlases.utils.MapAtlasesAccessUtils;
 
-import java.util.*;
-import java.util.stream.Collectors;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Objects;
 
-public class MapAtlasesAddRecipe extends SpecialCraftingRecipe {
+/** Atlas + filled maps / empty maps (/ paper) -> atlas holding them. */
+public class MapAtlasesAddRecipe extends CustomRecipe {
 
-    private World world = null;
-
-    public MapAtlasesAddRecipe(CraftingRecipeCategory category) {
-        super(category);
-    }
+    public static final MapAtlasesAddRecipe INSTANCE = new MapAtlasesAddRecipe();
+    public static final RecipeSerializer<MapAtlasesAddRecipe> SERIALIZER =
+            new RecipeSerializer<>(MapCodec.unit(INSTANCE), StreamCodec.unit(INSTANCE));
 
     @Override
-    public boolean matches(RecipeInputInventory inv, World world) {
-        this.world = world;
-        List<ItemStack> itemStacks = MapAtlasesAccessUtils
-                .getItemStacksFromGrid(inv)
-                .stream()
-                .map(ItemStack::copy)
-                .toList();
-        ItemStack atlas = getAtlasFromItemStacks(itemStacks).copy();
+    public boolean matches(CraftingInput input, Level level) {
+        List<ItemStack> stacks = RecipeUtils.nonEmpty(input);
+        // Exactly one atlas, plus at least one thing to add
+        if (stacks.size() < 2 || stacks.stream().filter(s -> s.is(MapAtlasesMod.MAP_ATLAS)).count() != 1) return false;
+        ItemStack atlas = stacks.stream().filter(s -> s.is(MapAtlasesMod.MAP_ATLAS)).findFirst().orElseThrow();
 
-        // Ensure there's an Atlas
-        if (atlas.isEmpty()) {
-            return false;
-        }
-        MapState sampleMap = MapAtlasesAccessUtils.getFirstMapStateFromAtlas(world, atlas);
+        List<Item> allowed = new ArrayList<>(List.of(Items.FILLED_MAP, MapAtlasesMod.MAP_ATLAS));
+        if (MapAtlasesMod.CONFIG == null || MapAtlasesMod.CONFIG.enableEmptyMapEntryAndFill) allowed.add(Items.MAP);
+        if (MapAtlasesMod.CONFIG != null && MapAtlasesMod.CONFIG.acceptPaperForEmptyMaps) allowed.add(Items.PAPER);
+        if (!stacks.stream().allMatch(s -> allowed.contains(s.getItem()))) return false;
 
-        // Ensure only correct ingredients are present
-        List<Item> additems = new ArrayList<>(Arrays.asList(Items.FILLED_MAP, MapAtlasesMod.MAP_ATLAS));
-        if (MapAtlasesMod.CONFIG == null || MapAtlasesMod.CONFIG.enableEmptyMapEntryAndFill)
-            additems.add(Items.MAP);
-        if (MapAtlasesMod.CONFIG != null && MapAtlasesMod.CONFIG.acceptPaperForEmptyMaps)
-            additems.add(Items.PAPER);
-        if (!(itemStacks.size() > 1 && isListOnlyIngredients(
-                itemStacks,
-                additems))) {
-            return false;
-        }
-        List<MapState> mapStates = getMapStatesFromItemStacks(world, itemStacks);
-
-        // Ensure we're not trying to add too many Maps
+        // Don't go over the atlas's capacity
         int mapCount = MapAtlasesAccessUtils.getMapCountFromItemStack(atlas)
                 + MapAtlasesAccessUtils.getEmptyMapCountFromItemStack(atlas);
-        if (MapAtlasItem.getMaxMapCount() != -1 && mapCount + itemStacks.size() - 1 > MapAtlasItem.getMaxMapCount()) {
+        if (MapAtlasItem.getMaxMapCount() != -1 && mapCount + stacks.size() - 1 > MapAtlasItem.getMaxMapCount()) {
             return false;
         }
 
-        // Ensure Filled Maps are all same Scale & Dimension
-        if(mapStates.size() > 0 && sampleMap != null && !areMapsSameScale(sampleMap, mapStates)) return false;
-
-        // Ensure there's only one Atlas
-        long atlasCount = itemStacks.stream().filter(i ->
-                i.isOf(MapAtlasesMod.MAP_ATLAS)).count();
-        return atlasCount == 1;
+        // Filled maps must all be the same scale as the atlas's maps
+        MapItemSavedData sample = MapAtlasesAccessUtils.getFirstMapStateFromAtlas(level, atlas);
+        List<MapItemSavedData> newMaps = stacks.stream()
+                .filter(s -> s.is(Items.FILLED_MAP))
+                .map(s -> MapItem.getSavedData(s, level))
+                .toList();
+        if (newMaps.stream().anyMatch(Objects::isNull)) return false;
+        if (sample == null && !newMaps.isEmpty()) sample = newMaps.getFirst();
+        MapItemSavedData finalSample = sample;
+        return newMaps.stream().allMatch(m -> m.scale == finalSample.scale);
     }
 
     @Override
-    public ItemStack craft(RecipeInputInventory inv, DynamicRegistryManager registryManager) {
-        if (world == null) return ItemStack.EMPTY;
-        List<ItemStack> itemStacks = MapAtlasesAccessUtils.getItemStacksFromGrid(inv)
-                .stream()
-                .map(ItemStack::copy)
-                .toList();
-        // Grab the Atlas in the Grid
-        ItemStack atlas = getAtlasFromItemStacks(itemStacks).copy();
-        // Get the Map Ids in the Grid
-        Set<Integer> mapIds = getMapIdsFromItemStacks(itemStacks);
-        // Set NBT Data
-        int emptyMapCount = (int)itemStacks.stream()
-                .filter(i -> i != null && (i.isOf(Items.MAP) || i.isOf(Items.PAPER))).count();
+    public ItemStack assemble(CraftingInput input) {
+        List<ItemStack> stacks = RecipeUtils.nonEmpty(input);
+        ItemStack atlas = stacks.stream().filter(s -> s.is(MapAtlasesMod.MAP_ATLAS)).findFirst()
+                .map(s -> s.copyWithCount(1)).orElse(ItemStack.EMPTY);
+        if (atlas.isEmpty()) return ItemStack.EMPTY;
+        int emptyMapCount = (int) stacks.stream().filter(s -> s.is(Items.MAP) || s.is(Items.PAPER)).count();
         if (MapAtlasesMod.CONFIG != null) {
             emptyMapCount *= MapAtlasesMod.CONFIG.mapEntryValueMultiplier;
         }
-        NbtCompound compoundTag = atlas.getOrCreateNbt();
-        Set<Integer> existingMaps = new HashSet<>(Ints.asList(compoundTag.getIntArray(MapAtlasItem.MAP_LIST_NBT)));
-        existingMaps.addAll(mapIds);
-        compoundTag.putIntArray(
-                MapAtlasItem.MAP_LIST_NBT, existingMaps.stream().filter(Objects::nonNull).mapToInt(i->i).toArray());
-        compoundTag.putInt(MapAtlasItem.EMPTY_MAP_NBT, emptyMapCount + compoundTag.getInt(MapAtlasItem.EMPTY_MAP_NBT));
-        atlas.setNbt(compoundTag);
+        AtlasContents contents = MapAtlasesAccessUtils.getContentsOrEmpty(atlas);
+        List<Integer> ids = new ArrayList<>(contents.mapIds());
+        for (ItemStack s : stacks) {
+            MapId id = s.get(DataComponents.MAP_ID);
+            if (s.is(Items.FILLED_MAP) && id != null) ids.add(id.id());
+        }
+        MapAtlasesAccessUtils.setContents(atlas,
+                contents.withMapIds(ids).withEmptyMaps(contents.emptyMaps() + emptyMapCount));
         return atlas;
     }
 
     @Override
-    public RecipeSerializer<?> getSerializer() {
-        return MapAtlasesMod.MAP_ATLAS_ADD_RECIPE;
-    }
-
-    @Override
-    public boolean fits(int width, int height) {
-        return width * height >= 2;
-    }
-
-    private boolean areMapsSameScale(MapState testAgainst, List<MapState> newMaps) {
-        return newMaps.stream().filter(m -> m.scale == testAgainst.scale).count() == newMaps.size();
-    }
-
-    private boolean areMapsSameDimension(MapState testAgainst, List<MapState> newMaps) {
-        return newMaps.stream().filter(m -> m.dimension == testAgainst.dimension).count() == newMaps.size();
-    }
-
-    private ItemStack getAtlasFromItemStacks(List<ItemStack> itemStacks) {
-        Optional<ItemStack> item =  itemStacks.stream()
-                .filter(i -> i.isOf(MapAtlasesMod.MAP_ATLAS)).findFirst();
-        return item.orElse(ItemStack.EMPTY).copy();
-    }
-
-    private List<MapState> getMapStatesFromItemStacks(World world, List<ItemStack> itemStacks) {
-        return itemStacks.stream()
-                .filter(i -> i.isOf(Items.FILLED_MAP))
-                .map(m -> FilledMapItem.getMapState(m, world))
-                .collect(Collectors.toList());
-    }
-
-    private Set<Integer> getMapIdsFromItemStacks(List<ItemStack> itemStacks) {
-        return itemStacks.stream().map(FilledMapItem::getMapId).collect(Collectors.toSet());
-    }
-
-    private boolean isListOnlyIngredients(List<ItemStack> itemStacks, List<Item> items) {
-        return itemStacks.stream().filter(is -> {
-            for (Item i : items) {
-                if (i == is.getItem()) return true;
-            }
-            return false;
-        }).count() == itemStacks.size();
+    public RecipeSerializer<MapAtlasesAddRecipe> getSerializer() {
+        return SERIALIZER;
     }
 }

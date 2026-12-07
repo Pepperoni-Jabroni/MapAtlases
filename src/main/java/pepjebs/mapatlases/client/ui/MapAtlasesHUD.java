@@ -1,234 +1,163 @@
 package pepjebs.mapatlases.client.ui;
 
-import com.mojang.blaze3d.systems.RenderSystem;
 import net.fabricmc.api.EnvType;
 import net.fabricmc.api.Environment;
-import net.minecraft.client.MinecraftClient;
-import net.minecraft.client.gui.DrawContext;
-import net.minecraft.client.render.MapRenderer;
-import net.minecraft.client.render.Tessellator;
-import net.minecraft.client.render.VertexConsumerProvider;
-import net.minecraft.client.resource.language.I18n;
-import net.minecraft.client.util.math.MatrixStack;
-import net.minecraft.item.ItemStack;
-import net.minecraft.item.map.MapState;
-import net.minecraft.registry.RegistryKey;
-import net.minecraft.sound.SoundCategory;
-import net.minecraft.util.Identifier;
+import net.fabricmc.fabric.api.client.rendering.v1.hud.HudElement;
+import net.minecraft.client.DeltaTracker;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.gui.GuiGraphicsExtractor;
+import net.minecraft.client.renderer.RenderPipelines;
+import net.minecraft.client.renderer.state.MapRenderState;
+import net.minecraft.client.resources.sounds.SimpleSoundInstance;
+import net.minecraft.core.BlockPos;
+import net.minecraft.resources.Identifier;
+import net.minecraft.util.Mth;
 import net.minecraft.util.Util;
-import net.minecraft.util.math.BlockPos;
-import net.minecraft.util.math.Vec3i;
-import net.minecraft.world.World;
-import net.minecraft.world.biome.Biome;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.level.Level;
+import net.minecraft.world.level.saveddata.maps.MapId;
+import net.minecraft.world.level.saveddata.maps.MapItemSavedData;
 import pepjebs.mapatlases.MapAtlasesMod;
 import pepjebs.mapatlases.client.MapAtlasesClient;
-import pepjebs.mapatlases.item.MapAtlasItem;
+import pepjebs.mapatlases.config.MapAtlasesConfig;
 import pepjebs.mapatlases.utils.MapAtlasesAccessUtils;
 
-import java.util.Arrays;
-
+/** The mini-map of the active atlas map, drawn in a corner of the HUD. */
 @Environment(EnvType.CLIENT)
-public class MapAtlasesHUD {
+public class MapAtlasesHUD implements HudElement {
 
-    public static final Identifier MAP_BACKGROUND =
-            new Identifier("map_atlases:textures/gui/hud/map_background.png");
-    public static final Identifier MAP_FOREGROUND =
-            new Identifier("map_atlases:textures/gui/hud/map_foreground.png");
-    private static MinecraftClient client;
-    private static MapRenderer mapRenderer;
-    private static String currentMapId = "";
+    public static final Identifier MAP_BACKGROUND = MapAtlasesMod.id("textures/gui/hud/map_background.png");
+    public static final Identifier MAP_FOREGROUND = MapAtlasesMod.id("textures/gui/hud/map_foreground.png");
 
-    public MapAtlasesHUD() {
-        client = MinecraftClient.getInstance();
-        mapRenderer = client.gameRenderer.getMapRenderer();
-    }
+    private final MapRenderState mapRenderState = new MapRenderState();
+    private int currentMapId = -1;
 
-    public void render(DrawContext context) {
+    @Override
+    public void extractRenderState(GuiGraphicsExtractor graphics, DeltaTracker deltaTracker) {
+        Minecraft client = Minecraft.getInstance();
         if (shouldDraw(client)) {
-            renderMapHUD(context);
+            renderMapHUD(client, graphics);
         }
     }
 
-    private boolean shouldDraw(MinecraftClient client) {
-        if (client.player == null) return false;
-        // Check config disable
+    private boolean shouldDraw(Minecraft client) {
+        if (client.player == null || client.level == null) return false;
         if (MapAtlasesMod.CONFIG != null && !MapAtlasesMod.CONFIG.drawMiniMapHUD) return false;
-        // Check F3 menu displayed
-        if (client.getDebugHud().shouldShowDebugHud()) return false;
+        if (client.getDebugOverlay().showDebugScreen()) return false;
         ItemStack atlas = MapAtlasesAccessUtils.getAtlasFromPlayerByConfig(client.player);
-        // Check the player for an Atlas
         if (atlas.isEmpty()) return false;
-        // Check the client has an active map id
-        if (MapAtlasesClient.currentMapStateId == null) return false;
-        // Check the active map id is in the active atlas
-        return atlas.getNbt() != null && atlas.getNbt().contains(MapAtlasItem.MAP_LIST_NBT) &&
-                Arrays.stream(atlas.getNbt().getIntArray(MapAtlasItem.MAP_LIST_NBT))
-                        .anyMatch(i ->
-                                i == MapAtlasesAccessUtils.getMapIntFromString(MapAtlasesClient.currentMapStateId));
+        // The active map must belong to the atlas we're carrying
+        return MapAtlasesClient.currentMapStateId >= 0
+                && MapAtlasesAccessUtils.getMapIdsFromItemStack(atlas).contains(MapAtlasesClient.currentMapStateId);
     }
 
-    private void renderMapHUD(DrawContext context) {
-        var matrices = context.getMatrices();
-        // Handle early returns
-        if (client.world == null || client.player == null) {
-            return;
-        }
-        String curMapId = MapAtlasesClient.currentMapStateId;
-        MapState state = client.world.getMapState(MapAtlasesClient.currentMapStateId);
+    private void renderMapHUD(Minecraft client, GuiGraphicsExtractor graphics) {
+        MapAtlasesConfig config = MapAtlasesMod.CONFIG;
+        int curMapId = MapAtlasesClient.currentMapStateId;
+        MapId mapId = new MapId(curMapId);
+        MapItemSavedData state = client.level.getMapData(mapId);
         if (state == null) return;
-        // Update client current map id
-        if (currentMapId == null || curMapId.compareTo(currentMapId) != 0) {
-            if (currentMapId != null && currentMapId.compareTo("") != 0) {
-                client.world.playSound(client.player.getX(), client.player.getY(), client.player.getZ(),
-                        MapAtlasesMod.ATLAS_PAGE_TURN_SOUND_EVENT, SoundCategory.PLAYERS,
-                        MapAtlasesMod.CONFIG.soundScalar, 1.0F, false);
+        // Page-turn sound when walking onto another map
+        if (curMapId != currentMapId) {
+            if (currentMapId != -1) {
+                client.getSoundManager().play(SimpleSoundInstance.forUI(
+                        MapAtlasesMod.ATLAS_PAGE_TURN_SOUND_EVENT, 1.0F, MapAtlasesMod.soundScalar()));
             }
             currentMapId = curMapId;
         }
-        // Set zoom-level for map icons
-        MapAtlasesClient.setWorldMapZoomLevel(MapAtlasesMod.CONFIG.miniMapIconScale);
-        // Draw map background
-        int mapBgScaledSize = (int)Math.floor(.2 * client.getWindow().getScaledHeight());
-        if (MapAtlasesMod.CONFIG != null) {
-            mapBgScaledSize = (int) Math.floor(
-                    MapAtlasesMod.CONFIG.forceMiniMapScaling / 100.0 * client.getWindow().getScaledHeight());
-        }
+
+        int screenWidth = graphics.guiWidth();
+        int screenHeight = graphics.guiHeight();
+        int mapBgScaledSize = (int) Math.floor((config != null ? config.forceMiniMapScaling : 20) / 100.0 * screenHeight);
         double drawnMapBufferSize = mapBgScaledSize / 20.0;
-        int mapDataScaledSize = (int) ((mapBgScaledSize - (2 * drawnMapBufferSize)));
+        int mapDataScaledSize = (int) (mapBgScaledSize - (2 * drawnMapBufferSize));
         float mapDataScale = mapDataScaledSize / 128.0f;
-        String anchorLocation = "UpperLeft";
-        if (MapAtlasesMod.CONFIG != null) {
-            anchorLocation = MapAtlasesMod.CONFIG.miniMapAnchoring;
-        }
-        int x = anchorLocation.contains("Left") ? 0 : client.getWindow().getScaledWidth() - mapBgScaledSize;
-        int y = anchorLocation.contains("Lower") ? client.getWindow().getScaledHeight() - mapBgScaledSize : 0;
-        if (MapAtlasesMod.CONFIG != null) {
-            x += MapAtlasesMod.CONFIG.miniMapHorizontalOffset;
-            y += MapAtlasesMod.CONFIG.miniMapVerticalOffset;
+        String anchorLocation = config != null ? config.miniMapAnchoring : "UpperLeft";
+        int x = anchorLocation.contains("Left") ? 0 : screenWidth - mapBgScaledSize;
+        int y = anchorLocation.contains("Lower") ? screenHeight - mapBgScaledSize : 0;
+        if (config != null) {
+            x += config.miniMapHorizontalOffset;
+            y += config.miniMapVerticalOffset;
         }
         if (anchorLocation.contentEquals("UpperRight")) {
-            boolean hasBeneficial =
-                    client.player.getStatusEffects().stream().anyMatch(p -> p.getEffectType().isBeneficial());
-            boolean hasNegative =
-                    client.player.getStatusEffects().stream().anyMatch(p -> !p.getEffectType().isBeneficial());
-            int offsetForEffects = 26;
-
-            if (MapAtlasesMod.CONFIG != null) {
-                offsetForEffects = MapAtlasesMod.CONFIG.activePotionVerticalOffset;
-            }
+            // Stay below the status-effect icons
+            boolean hasBeneficial = client.player.getActiveEffects().stream()
+                    .anyMatch(p -> p.getEffect().value().isBeneficial());
+            boolean hasNegative = client.player.getActiveEffects().stream()
+                    .anyMatch(p -> !p.getEffect().value().isBeneficial());
+            int offsetForEffects = config != null ? config.activePotionVerticalOffset : 26;
             if (hasNegative && y < 2 * offsetForEffects) {
-                y += (2  * offsetForEffects - y);
+                y += (2 * offsetForEffects - y);
             } else if (hasBeneficial && y < offsetForEffects) {
                 y += (offsetForEffects - y);
             }
         }
-        RenderSystem.setShaderTexture(0, MAP_BACKGROUND);
-        context.drawTexture(MAP_BACKGROUND,x,y,0,0,mapBgScaledSize,mapBgScaledSize,mapBgScaledSize,mapBgScaledSize);
 
-        // Draw map data
-        VertexConsumerProvider.Immediate vcp;
-        vcp = VertexConsumerProvider.immediate(Tessellator.getInstance().getBuffer());
-        matrices.push();
-        matrices.translate(x + drawnMapBufferSize, y + drawnMapBufferSize, 0.0);
-        matrices.scale(mapDataScale, mapDataScale, -1);
-        mapRenderer.draw(
-                matrices,
-                vcp,
-                MapAtlasesAccessUtils.getMapIntFromString(curMapId),
-                state,
-                false,
-                Integer.parseInt("F000F0", 16)
-        );
-        vcp.draw();
-        matrices.pop();
-        RenderSystem.setShaderTexture(0, MAP_FOREGROUND);
-        context.drawTexture(MAP_FOREGROUND,x,y,0,0,mapBgScaledSize,mapBgScaledSize,mapBgScaledSize,mapBgScaledSize);
+        graphics.blit(RenderPipelines.GUI_TEXTURED, MAP_BACKGROUND, x, y, 0, 0,
+                mapBgScaledSize, mapBgScaledSize, mapBgScaledSize, mapBgScaledSize);
 
-        MapAtlasesClient.setWorldMapZoomLevel(1);
+        // Map data
+        client.getMapRenderer().extractRenderState(mapId, state, mapRenderState);
+        // GUI map drawing renders like an item frame and skips the player marker; show everything
+        for (var decoration : mapRenderState.decorations) {
+            decoration.renderOnFrame = true;
+        }
+        MapAtlasesClient.setWorldMapZoomLevel(config != null ? config.miniMapIconScale : 1.0f);
+        var pose = graphics.pose();
+        pose.pushMatrix();
+        pose.translate((float) (x + drawnMapBufferSize), (float) (y + drawnMapBufferSize));
+        pose.scale(mapDataScale, mapDataScale);
+        graphics.map(mapRenderState);
+        pose.popMatrix();
+        MapAtlasesClient.setWorldMapZoomLevel(1.0f);
 
-        // Draw text data
-        float textScaling = MapAtlasesMod.CONFIG.minimapCoordsAndBiomeScale;
+        graphics.blit(RenderPipelines.GUI_TEXTURED, MAP_FOREGROUND, x, y, 0, 0,
+                mapBgScaledSize, mapBgScaledSize, mapBgScaledSize, mapBgScaledSize);
+
+        // Coords and biome under the map
+        float textScaling = config != null ? config.minimapCoordsAndBiomeScale : 1.0f;
         int textHeightOffset = mapBgScaledSize + 4;
-        int textWidthOffset = mapBgScaledSize;
         if (anchorLocation.contains("Lower")) {
             textHeightOffset = (int) (-24 * textScaling);
         }
-        if (MapAtlasesMod.CONFIG.drawMinimapCoords) {
-            drawMapTextCoords(
-                    context, x, y, textWidthOffset, textHeightOffset,
-                    textScaling, new BlockPos(new Vec3i(towardsZero(client.player.getPos().x), towardsZero(client.player.getPos().y), towardsZero(client.player.getPos().z))));
-            textHeightOffset += (12 * textScaling);
+        if (config == null || config.drawMinimapCoords) {
+            BlockPos pos = new BlockPos(towardsZero(client.player.getX()), towardsZero(client.player.getY()),
+                    towardsZero(client.player.getZ()));
+            drawScaledText(graphics, x, y, pos.toShortString(), textScaling, mapBgScaledSize, textHeightOffset);
+            textHeightOffset += (int) (12 * textScaling);
         }
-        if (MapAtlasesMod.CONFIG.drawMinimapBiome) {
-            drawMapTextBiome(
-                    context, x, y, textWidthOffset, textHeightOffset,
-                    textScaling, client.player.getBlockPos(), client.world);
+        if (config == null || config.drawMinimapBiome) {
+            drawScaledText(graphics, x, y, getBiomeStringToDisplay(client.level, client.player.blockPosition()),
+                    textScaling, mapBgScaledSize, textHeightOffset);
         }
     }
 
     private static int towardsZero(double d) {
-        if (d < 0.0)
-            return -1 * (int) Math.floor(-1 * d);
-        else
-            return (int) Math.floor(d);
+        return d < 0.0 ? -Mth.floor(-d) : Mth.floor(d);
     }
 
-    public static void drawMapTextCoords(
-            DrawContext context,
-            int x,
-            int y,
-            int originOffsetWidth,
-            int originOffsetHeight,
-            float textScaling,
-            BlockPos blockPos
-    ) {
-        String coordsToDisplay = blockPos.toShortString();
-        drawScaledText(context, x, y, coordsToDisplay, textScaling, originOffsetWidth, originOffsetHeight);
-    }
-
-    public static void drawMapTextBiome(
-            DrawContext context,
-            int x,
-            int y,
-            int originOffsetWidth,
-            int originOffsetHeight,
-            float textScaling,
-            BlockPos blockPos,
-            World world
-    ) {
-        String biomeToDisplay = getBiomeStringToDisplay(world, blockPos);
-        drawScaledText(context, x, y, biomeToDisplay, textScaling, originOffsetWidth, originOffsetHeight);
-    }
-
-    public static void drawScaledText(
-            DrawContext context,
-            int x,
-            int y,
-            String text,
-            float textScaling,
-            int originOffsetWidth,
-            int originOffsetHeight
-    ) {
-        var matrices = context.getMatrices();
-        float textWidth = client.textRenderer.getWidth(text) * textScaling;
+    public static void drawScaledText(GuiGraphicsExtractor graphics, int x, int y, String text, float textScaling,
+                                      int originOffsetWidth, int originOffsetHeight) {
+        Minecraft client = Minecraft.getInstance();
+        float textWidth = client.font.width(text) * textScaling;
         float textX = (float) (x + (originOffsetWidth / 2.0) - (textWidth / 2.0));
         float textY = y + originOffsetHeight;
-        if (textX + textWidth >= client.getWindow().getScaledWidth()) {
-            textX = client.getWindow().getScaledWidth() - textWidth;
+        if (textX + textWidth >= graphics.guiWidth()) {
+            textX = graphics.guiWidth() - textWidth;
         }
-        matrices.push();
-        matrices.translate(textX, textY, 5);
-        matrices.scale(textScaling, textScaling, 1);
-        context.drawText(client.textRenderer, text, 1, 1, Integer.parseInt("595959", 16), false);
-        context.drawText(client.textRenderer, text, 0, 0, Integer.parseInt("E0E0E0", 16), false);
-        matrices.pop();
+        var pose = graphics.pose();
+        pose.pushMatrix();
+        pose.translate(textX, textY);
+        pose.scale(textScaling, textScaling);
+        graphics.text(client.font, text, 1, 1, 0xFF595959, false);
+        graphics.text(client.font, text, 0, 0, 0xFFE0E0E0, false);
+        pose.popMatrix();
     }
 
-    private static String getBiomeStringToDisplay(World world, BlockPos blockPos) {
-        if (world == null || world.getBiome(blockPos).getKey().isEmpty())
-            return "";
-        RegistryKey<Biome> biomeKey = world.getBiome(blockPos).getKey().get();
-        return I18n.translate(Util.createTranslationKey("biome", biomeKey.getValue()));
+    private static String getBiomeStringToDisplay(Level level, BlockPos blockPos) {
+        return level.getBiome(blockPos).unwrapKey()
+                .map(key -> net.minecraft.client.resources.language.I18n.get(
+                        Util.makeDescriptionId("biome", key.identifier())))
+                .orElse("");
     }
-
 }

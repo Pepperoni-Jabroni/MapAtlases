@@ -1,8 +1,8 @@
 {
-  "sources":  [
-    {"type": "single", "resource": "map_atlases:entity/lectern_atlas"},
-    {"type": "single", "resource": "map_atlases:entity/lectern_atlas_end"},
-    {"type": "single", "resource": "map_atlases:entity/lectern_atlas_nether"},
-    {"type": "single", "resource": "map_atlases:entity/lectern_atlas_unknown"}
+  "sources": [
+    {"type": "minecraft:single", "resource": "map_atlases:entity/lectern_atlas"},
+    {"type": "minecraft:single", "resource": "map_atlases:entity/lectern_atlas_end"},
+    {"type": "minecraft:single", "resource": "map_atlases:entity/lectern_atlas_nether"},
+    {"type": "minecraft:single", "resource": "map_atlases:entity/lectern_atlas_unknown"}
   ]
 }

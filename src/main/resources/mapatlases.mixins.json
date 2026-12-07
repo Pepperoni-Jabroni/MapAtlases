@@ -2,22 +2,20 @@
   "required": true,
   "minVersion": "0.8",
   "package": "pepjebs.mapatlases.mixin",
-  "compatibilityLevel": "JAVA_17",
+  "compatibilityLevel": "JAVA_25",
   "mixins": [
-    "CartographyTableScreenHandlerMixin",
+    "CartographyTableAdditionalSlotMixin",
+    "CartographyTableMapSlotMixin",
+    "CartographyTableMenuMixin",
+    "CartographyTableResultSlotMixin",
     "LecternBlockMixin",
-    "MapStateMixin",
-    "MapStateTrinketsMixin",
-    "MixinCartographyTableScreenHandlerFirstSlot",
-    "MixinCartographyTableScreenHandlerSecondSlot",
-    "MixinCartographyTableScreenHandlerSecondSlotMaps"
+    "MapItemSavedDataMixin"
   ],
   "client": [
-    "InGameHudMixin",
-    "MapAtlasesLecternBlockEntityRenderer",
-    "MapRendererMixin"
+    "client.GuiGraphicsExtractorMixin",
+    "client.LecternRendererMixin",
+    "client.LecternRenderStateMixin"
   ],
-  "plugin": "pepjebs.mapatlases.mixin.plugin.MapAtlasesMixinPlugin",
   "injectors": {
     "defaultRequire": 1
   }

@@ -1,261 +1,225 @@
 package pepjebs.mapatlases.screen;
 
-import com.mojang.blaze3d.systems.RenderSystem;
-import com.mojang.datafixers.util.Pair;
-import net.minecraft.client.gui.DrawContext;
-import net.minecraft.client.gui.screen.ingame.HandledScreen;
-import net.minecraft.client.render.*;
-import net.minecraft.client.util.math.MatrixStack;
-import net.minecraft.client.util.math.Rect2i;
-import net.minecraft.entity.player.PlayerInventory;
-import net.minecraft.item.ItemStack;
-import net.minecraft.item.map.MapIcon;
-import net.minecraft.item.map.MapState;
-import net.minecraft.screen.ScreenHandler;
-import net.minecraft.sound.SoundCategory;
-import net.minecraft.text.MutableText;
-import net.minecraft.text.PlainTextContent;
-import net.minecraft.text.Text;
-import net.minecraft.util.Formatting;
-import net.minecraft.util.Identifier;
-import net.minecraft.util.math.BlockPos;
-import net.minecraft.util.math.RotationAxis;
-import org.joml.Matrix4f;
+import com.mojang.blaze3d.platform.InputConstants;
+import net.minecraft.ChatFormatting;
+import net.minecraft.client.gui.GuiGraphicsExtractor;
+import net.minecraft.client.gui.screens.inventory.AbstractContainerScreen;
+import net.minecraft.client.input.MouseButtonEvent;
+import net.minecraft.client.renderer.RenderPipelines;
+import net.minecraft.client.renderer.Sheets;
+import net.minecraft.client.renderer.state.MapRenderState;
+import net.minecraft.client.resources.model.sprite.SpriteId;
+import net.minecraft.client.resources.sounds.SimpleSoundInstance;
+import net.minecraft.core.BlockPos;
+import net.minecraft.network.chat.Component;
+import net.minecraft.resources.Identifier;
+import net.minecraft.world.entity.player.Inventory;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.level.saveddata.maps.MapDecoration;
+import net.minecraft.world.level.saveddata.maps.MapDecorationType;
+import net.minecraft.world.level.saveddata.maps.MapDecorationTypes;
+import net.minecraft.world.level.saveddata.maps.MapId;
+import net.minecraft.world.level.saveddata.maps.MapItemSavedData;
+import net.minecraft.core.Holder;
 import org.joml.Vector2i;
 import pepjebs.mapatlases.MapAtlasesMod;
 import pepjebs.mapatlases.client.MapAtlasesClient;
 import pepjebs.mapatlases.client.ui.MapAtlasesHUD;
-import pepjebs.mapatlases.utils.MapStateIntrfc;
+import pepjebs.mapatlases.config.MapAtlasesConfig;
 import pepjebs.mapatlases.utils.MapAtlasesAccessUtils;
-import static pepjebs.mapatlases.utils.MapAtlasesAccessUtils.getMapStateDimKey;
 
-import java.util.*;
-import java.util.stream.Collectors;
+import java.util.ArrayList;
+import java.util.Iterator;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Optional;
 
 // TODO: If the atlas world map scaling changes, MAX_TAB_DISP needs to change too
 // TODO: Map Icon Selectors don't look right at non-default scaling
-public class MapAtlasesAtlasOverviewScreen extends HandledScreen<ScreenHandler> {
+public class MapAtlasesAtlasOverviewScreen extends AbstractContainerScreen<MapAtlasesAtlasOverviewScreenHandler> {
 
-    public static final Identifier ATLAS_FOREGROUND =
-            new Identifier("map_atlases:textures/gui/screen/atlas_foreground.png");
-    public static final Identifier ATLAS_BACKGROUND =
-            new Identifier("map_atlases:textures/gui/screen/atlas_background.png");
-    public static final Identifier PAGE_SELECTED =
-            new Identifier("map_atlases:textures/gui/screen/page_selected.png");
-    public static final Identifier PAGE_UNSELECTED =
-            new Identifier("map_atlases:textures/gui/screen/page_unselected.png");
-    public static final Identifier PAGE_OVERWORLD =
-            new Identifier("map_atlases:textures/gui/screen/overworld_atlas_page.png");
-    public static final Identifier PAGE_NETHER =
-            new Identifier("map_atlases:textures/gui/screen/nether_atlas_page.png");
-    public static final Identifier PAGE_END =
-            new Identifier("map_atlases:textures/gui/screen/end_atlas_page.png");
-    public static final Identifier PAGE_OTHER =
-            new Identifier("map_atlases:textures/gui/screen/unknown_atlas_page.png");
-    public static final Identifier MAP_ICON_TEXTURE = new Identifier("textures/map/map_icons.png");
-    private static final RenderLayer MAP_ICONS = RenderLayer.getText(MAP_ICON_TEXTURE);
+    public static final Identifier ATLAS_FOREGROUND = MapAtlasesMod.id("textures/gui/screen/atlas_foreground.png");
+    public static final Identifier ATLAS_BACKGROUND = MapAtlasesMod.id("textures/gui/screen/atlas_background.png");
+    public static final Identifier PAGE_SELECTED = MapAtlasesMod.id("textures/gui/screen/page_selected.png");
+    public static final Identifier PAGE_UNSELECTED = MapAtlasesMod.id("textures/gui/screen/page_unselected.png");
+    public static final Identifier PAGE_OVERWORLD = MapAtlasesMod.id("textures/gui/screen/overworld_atlas_page.png");
+    public static final Identifier PAGE_NETHER = MapAtlasesMod.id("textures/gui/screen/nether_atlas_page.png");
+    public static final Identifier PAGE_END = MapAtlasesMod.id("textures/gui/screen/end_atlas_page.png");
+    public static final Identifier PAGE_OTHER = MapAtlasesMod.id("textures/gui/screen/unknown_atlas_page.png");
     private static final int ZOOM_BUCKET = 4;
     private static final int PAN_BUCKET = 25;
     private static final int MAX_TAB_DISP = 7;
 
     private final ItemStack atlas;
-    public final String centerMapId;
-    public Map<Integer, Pair<String,List<Integer>>> idsToCenters;
-    private int mouseXOffset = 0;
-    private int mouseYOffset = 0;
+    private final int centerMapId;
+    private final Map<Integer, AtlasOverviewData.MapEntry> idsToCenters;
+    private final int atlasScale;
+    private final String initialWorldSelected;
+    private String currentWorldSelected;
     private int currentXCenter;
     private int currentZCenter;
+    private double mouseXOffset = 0;
+    private double mouseYOffset = 0;
+    private boolean panning = false;
+    private double lastPanX = 0;
+    private double lastPanY = 0;
     private double rawMouseXMoved = 0;
     private double rawMouseYMoved = 0;
     private int zoomValue = ZOOM_BUCKET;
-    private String currentWorldSelected;
-    private final String initialWorldSelected;
-    private final int atlasScale;
     private int mapIconSelectorOffset = 0;
     private int dimSelectorOffset = 0;
 
-    public MapAtlasesAtlasOverviewScreen(ScreenHandler handler, PlayerInventory inventory, Text title) {
+    private record MapInfo(int id, String dimension, int centerX, int centerZ, MapItemSavedData state) {}
+
+    /** A point of interest (banner, structure marker, ...) on one of the atlas's maps. */
+    private record MapIcon(int mapId, MapDecoration decoration) {}
+
+    public MapAtlasesAtlasOverviewScreen(MapAtlasesAtlasOverviewScreenHandler handler, Inventory inventory, Component title) {
         super(handler, inventory, title);
-        atlas = ((MapAtlasesAtlasOverviewScreenHandler) handler).atlas;
-        idsToCenters = ((MapAtlasesAtlasOverviewScreenHandler) handler).idsToCenters;
-        centerMapId = ((MapAtlasesAtlasOverviewScreenHandler) handler).centerMapId;
-        atlasScale = ((MapAtlasesAtlasOverviewScreenHandler) handler).atlasScale;
-        var coords = idsToCenters.get(MapAtlasesAccessUtils.getMapIntFromString(centerMapId)).getSecond();
-        currentXCenter = coords.get(0);
-        currentZCenter = coords.get(1);
-        currentWorldSelected = MapAtlasesAccessUtils.getPlayerDimKey(inventory.player);
+        atlas = handler.atlas;
+        idsToCenters = handler.idsToCenters;
+        centerMapId = handler.centerMapId;
+        atlasScale = handler.atlasScale;
         initialWorldSelected = MapAtlasesAccessUtils.getPlayerDimKey(inventory.player);
-        // Play open sound
-        inventory.player.playSound(MapAtlasesMod.ATLAS_OPEN_SOUND_EVENT,
-                SoundCategory.PLAYERS, MapAtlasesMod.CONFIG.soundScalar, 1.0F);
+        AtlasOverviewData.MapEntry center = idsToCenters.get(centerMapId);
+        if (center != null) {
+            currentXCenter = center.centerX();
+            currentZCenter = center.centerZ();
+            currentWorldSelected = center.dimension();
+        } else {
+            currentWorldSelected = initialWorldSelected;
+        }
+        net.minecraft.client.Minecraft.getInstance().getSoundManager().play(
+                SimpleSoundInstance.forUI(MapAtlasesMod.ATLAS_OPEN_SOUND_EVENT, 1.0F, MapAtlasesMod.soundScalar()));
     }
 
-    private record MapInfo(int id, String dimension, int centerX, int centerZ, MapState state) {}
-
-    @Override
-    public void render(DrawContext context, int mouseX, int mouseY, float delta) {
-        renderBackground(context, mouseX, mouseY, delta);
-        drawBackground(context, delta, mouseX, mouseY);
+    private static MapAtlasesConfig config() {
+        return MapAtlasesMod.CONFIG;
     }
 
     @Override
-    protected void drawBackground(DrawContext context, float delta, int mouseX, int mouseY) {
-        if (client == null || client.player == null || client.world == null) return;
-        var matrices = context.getMatrices();
-
-        // Handle zooming
+    public void extractRenderState(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float partialTick) {
+        if (minecraft == null || minecraft.player == null || minecraft.level == null) return;
         int atlasBgScaledSize = getAtlasBgScaledSize();
         double drawnMapBufferSize = atlasBgScaledSize / 18.0;
         int atlasDataScaledSize = (int) (atlasBgScaledSize - (2 * drawnMapBufferSize));
         int zoomLevelDim = getZoomLevelDim();
-        MapAtlasesClient.setWorldMapZoomLevel(zoomLevelDim * MapAtlasesMod.CONFIG.worldMapIconScale);
-        float mapTextureScale = (float)(atlasDataScaledSize/(128.0*zoomLevelDim));
-        Vector2i centerTile = BlockPosToMapTile(currentXCenter, currentZCenter, atlasScale);
-        Rect2i tileRegion = new Rect2i(
-            centerTile.x - (zoomLevelDim / 2),
-            centerTile.y - (zoomLevelDim / 2),
-            zoomLevelDim,
-            zoomLevelDim
-        );
+        float mapTextureScale = (float) (atlasDataScaledSize / (128.0 * zoomLevelDim));
+        Vector2i centerTile = blockPosToMapTile(currentXCenter, currentZCenter, atlasScale);
+        int regionX = centerTile.x - (zoomLevelDim / 2);
+        int regionY = centerTile.y - (zoomLevelDim / 2);
 
-        // Draw map background
-        double y = (height / 2.0)-(atlasBgScaledSize/2.0);
-        double x = (width / 2.0)-(atlasBgScaledSize/2.0);
-        RenderSystem.setShaderTexture(0, ATLAS_BACKGROUND);
-        context.drawTexture(
-                ATLAS_BACKGROUND,
-                (int) x,
-                (int) y,
-                0,
-                0,
-                atlasBgScaledSize,
-                atlasBgScaledSize,
-                atlasBgScaledSize,
-                atlasBgScaledSize
-        );
+        double y = (height / 2.0) - (atlasBgScaledSize / 2.0);
+        double x = (width / 2.0) - (atlasBgScaledSize / 2.0);
+        graphics.blit(RenderPipelines.GUI_TEXTURED, ATLAS_BACKGROUND, (int) x, (int) y, 0, 0,
+                atlasBgScaledSize, atlasBgScaledSize, atlasBgScaledSize, atlasBgScaledSize);
 
-        // Draw selectors
-        drawDimensionSelectors(context, x, y, atlasBgScaledSize);
-        drawMapIconSelectors(context, x, y, atlasBgScaledSize);
+        drawDimensionSelectors(graphics, x, y, atlasBgScaledSize);
+        drawMapIconSelectors(graphics, x, y, atlasBgScaledSize);
 
-        // Draw maps, putting active map in middle of grid
-        if (atlas == null) {
-            return;
-        }
-        Map<String, MapState> mapInfos = MapAtlasesAccessUtils.getAllMapInfoFromAtlas(client.world, atlas);
-        MapInfo[][] mapGrid = CreateMapGrid(mapInfos, currentWorldSelected, tileRegion);
+        // Draw the maps: those without points of interest first, so their edges don't cover the icons
+        MapInfo[][] mapGrid = createMapGrid(currentWorldSelected, regionX, regionY, zoomLevelDim);
         double mapTextX = x + drawnMapBufferSize;
         double mapTextY = y + drawnMapBufferSize;
-        for (int gridX=zoomLevelDim-1; gridX>=0; --gridX)
-        for (int gridY=zoomLevelDim-1; gridY>=0; --gridY)
-        {
-            MapInfo info = mapGrid[gridX][gridY];
-            if (info != null && !mapContainsMeaningfulIcons(info.state)) {
-                boolean drawPlayerIcons = initialWorldSelected.equals(info.dimension);
-                drawMap(matrices,mapGrid,gridX,gridY,mapTextX,mapTextY,mapTextureScale, drawPlayerIcons);
+        Optional<Integer> playerIconMapId = getPlayerIconMapId(mapGrid);
+        MapAtlasesClient.setWorldMapZoomLevel(zoomLevelDim * (config() != null ? config().worldMapIconScale : 1.0f));
+        for (int pass = 0; pass < 2; pass++) {
+            for (int gridX = zoomLevelDim - 1; gridX >= 0; --gridX) {
+                for (int gridY = zoomLevelDim - 1; gridY >= 0; --gridY) {
+                    MapInfo info = mapGrid[gridX][gridY];
+                    if (info == null || mapContainsMeaningfulIcons(info.state) != (pass == 1)) continue;
+                    drawMap(graphics, info, gridX, gridY, mapTextX, mapTextY, mapTextureScale, playerIconMapId);
+                }
             }
         }
-        // draw maps without icons first
-        // and then draw maps with icons (to avoid drawing over icons)
-        for (int gridX=zoomLevelDim-1; gridX>=0; --gridX)
-        for (int gridY=zoomLevelDim-1; gridY>=0; --gridY)
-        {
-            MapInfo info = mapGrid[gridX][gridY];
-            if (info != null && mapContainsMeaningfulIcons(info.state)) {
-                boolean drawPlayerIcons = initialWorldSelected.equals(info.dimension);
-                drawMap(matrices,mapGrid,gridX,gridY,mapTextX,mapTextY,mapTextureScale, drawPlayerIcons);
-            }
-        }
-
         MapAtlasesClient.setWorldMapZoomLevel(1);
 
-        // Draw foreground
-        RenderSystem.setShaderTexture(0, ATLAS_FOREGROUND);
-        context.drawTexture(
-                ATLAS_FOREGROUND,
-                (int) x,
-                (int) y,
-                0,
-                0,
-                atlasBgScaledSize,
-                atlasBgScaledSize,
-                atlasBgScaledSize,
-                atlasBgScaledSize
-        );
+        graphics.blit(RenderPipelines.GUI_TEXTURED, ATLAS_FOREGROUND, (int) x, (int) y, 0, 0,
+                atlasBgScaledSize, atlasBgScaledSize, atlasBgScaledSize, atlasBgScaledSize);
 
-        // Draw tooltips if necessary
-        drawDimensionTooltip(context, x, y, atlasBgScaledSize);
-        drawMapIconTooltip(context, x, y, atlasBgScaledSize);
+        drawDimensionTooltip(graphics, x, y, atlasBgScaledSize);
+        drawMapIconTooltip(graphics, x, y, atlasBgScaledSize);
 
-        // Draw world map coords
+        // World coordinates under the cursor
         if (mouseX < x + drawnMapBufferSize || mouseY < y + drawnMapBufferSize
                 || mouseX > x + atlasBgScaledSize - drawnMapBufferSize
-                || mouseY > y + atlasBgScaledSize - drawnMapBufferSize)
-            return;
-        if (MapAtlasesMod.CONFIG == null || !MapAtlasesMod.CONFIG.drawWorldMapCoords) return;
-        BlockPos cursorBlockPos = getBlockPosForCursor(
-                mouseX,
-                mouseY,
-                zoomLevelDim,
-                currentXCenter,
-                currentZCenter,
-                atlasBgScaledSize,
-                x,
-                y,
-                drawnMapBufferSize
-        );
-        int targetHeight = atlasBgScaledSize + 4;
-        if (MapAtlasesMod.CONFIG.forceWorldMapScaling >= 95) {
-            targetHeight = 8;
-        }
-        float textScaling = MapAtlasesMod.CONFIG.worldMapCoordsScale;
-        drawMapTextXZCoords(context, (int) x, (int) y, atlasBgScaledSize, targetHeight, textScaling, cursorBlockPos);
+                || mouseY > y + atlasBgScaledSize - drawnMapBufferSize) return;
+        if (config() == null || !config().drawWorldMapCoords) return;
+        BlockPos cursorBlockPos = getBlockPosForCursor(mouseX, mouseY, zoomLevelDim, currentXCenter, currentZCenter,
+                atlasBgScaledSize, x, y, drawnMapBufferSize);
+        int targetHeight = config().forceWorldMapScaling >= 95 ? 8 : atlasBgScaledSize + 4;
+        MapAtlasesHUD.drawScaledText(graphics, (int) x, (int) y,
+                "X: " + cursorBlockPos.getX() + ", Z: " + cursorBlockPos.getZ(),
+                config().worldMapCoordsScale, atlasBgScaledSize, targetHeight);
     }
 
     // ================== Mouse Functions ==================
 
     @Override
-    public boolean mouseDragged(double mouseX, double mouseY, int button, double deltaX, double deltaY) {
-        if (button == 0) {
-            mouseXOffset += deltaX;
-            mouseYOffset += deltaY;
-            int targetXCenter = currentXCenter + (round(mouseXOffset, PAN_BUCKET) / PAN_BUCKET * atlasScale * -1);
-            int targetZCenter = currentZCenter + (round(mouseYOffset, PAN_BUCKET) / PAN_BUCKET * atlasScale * -1);
-            if (targetXCenter != currentXCenter || targetZCenter != currentZCenter) {
-                currentXCenter = targetXCenter;
-                currentZCenter = targetZCenter;
-                mouseXOffset = 0;
-                mouseYOffset = 0;
+    public boolean mouseDragged(MouseButtonEvent event, double deltaX, double deltaY) {
+        if (event.button() == InputConstants.MOUSE_BUTTON_LEFT) {
+            if (!panning) {
+                panning = true;
+                lastPanX = event.x() - deltaX;
+                lastPanY = event.y() - deltaY;
             }
+            panTo(event.x(), event.y());
             return true;
         }
-        return super.mouseDragged(mouseX, mouseY, button, deltaX, deltaY);
+        return super.mouseDragged(event, deltaX, deltaY);
+    }
+
+    @Override
+    public boolean mouseReleased(MouseButtonEvent event) {
+        if (event.button() == InputConstants.MOUSE_BUTTON_LEFT && panning) {
+            panning = false;
+            return true;
+        }
+        return super.mouseReleased(event);
+    }
+
+    /** Pans by however far the cursor moved since the last call, one map per PAN_BUCKET pixels. */
+    private void panTo(double mouseX, double mouseY) {
+        if (!panning) return;
+        mouseXOffset += mouseX - lastPanX;
+        mouseYOffset += mouseY - lastPanY;
+        lastPanX = mouseX;
+        lastPanY = mouseY;
+        int mapsX = (int) (mouseXOffset / PAN_BUCKET);
+        int mapsZ = (int) (mouseYOffset / PAN_BUCKET);
+        if (mapsX != 0 || mapsZ != 0) {
+            currentXCenter -= mapsX * atlasScale;
+            currentZCenter -= mapsZ * atlasScale;
+            mouseXOffset -= mapsX * PAN_BUCKET;
+            mouseYOffset -= mapsZ * PAN_BUCKET;
+        }
     }
 
     @Override
     public boolean mouseScrolled(double mouseX, double mouseY, double horizontalAmount, double verticalAmount) {
-        // Handle dim selector scroll
-        var dims =
-                idsToCenters.values().stream().map(Pair::getFirst).collect(Collectors.toSet()).stream().toList();
+        List<String> dims = getDimensions();
         int atlasBgScaledSize = getAtlasBgScaledSize();
-        double x = (width / 2.0)-(atlasBgScaledSize/2.0);
-        double y = (height / 2.0)-(atlasBgScaledSize/2.0);
+        double x = (width / 2.0) - (atlasBgScaledSize / 2.0);
+        double y = (height / 2.0) - (atlasBgScaledSize / 2.0);
         int scaledWidth = calcScaledWidth(100);
-        int targetX = (int) x + (int) (29.5/32.0 * atlasBgScaledSize);
+        // Dimension tabs
+        int targetX = (int) x + (int) (29.5 / 32.0 * atlasBgScaledSize);
         if (mouseX >= targetX && mouseX <= targetX + scaledWidth) {
-            dimSelectorOffset =
-                    Math.max(0, Math.min(dims.size() - MAX_TAB_DISP, dimSelectorOffset + (verticalAmount > 0 ? -1 : 1)));
+            dimSelectorOffset = Math.max(0,
+                    Math.min(dims.size() - MAX_TAB_DISP, dimSelectorOffset + (verticalAmount > 0 ? -1 : 1)));
             return true;
         }
-        // Handle map icon selector scroll
-        var mapList = getMapIconList();
-        targetX = (int) x - (int) (1.0/16 * atlasBgScaledSize);
+        // Map icon tabs
+        List<MapIcon> mapList = getMapIconList();
+        targetX = (int) x - (int) (1.0 / 16 * atlasBgScaledSize);
         if (mouseX >= targetX && mouseX <= targetX + scaledWidth) {
-            mapIconSelectorOffset =
-                    Math.max(0, Math.min(mapList.size() - MAX_TAB_DISP, mapIconSelectorOffset + (verticalAmount > 0 ? -1 : 1)));
+            mapIconSelectorOffset = Math.max(0,
+                    Math.min(mapList.size() - MAX_TAB_DISP, mapIconSelectorOffset + (verticalAmount > 0 ? -1 : 1)));
             return true;
         }
-        // Handle world map zooming
+        // Zoom
         double drawnMapBufferSize = atlasBgScaledSize / 18.0;
         if (mouseX < x + drawnMapBufferSize || mouseY < y + drawnMapBufferSize
                 || mouseX > x + atlasBgScaledSize - drawnMapBufferSize
@@ -270,298 +234,195 @@ public class MapAtlasesAtlasOverviewScreen extends HandledScreen<ScreenHandler> 
     public void mouseMoved(double mouseX, double mouseY) {
         rawMouseXMoved = mouseX;
         rawMouseYMoved = mouseY;
+        panTo(mouseX, mouseY);
     }
 
     @Override
-    public boolean mouseClicked(double mouseX, double mouseY, int button) {
-        if (client == null || client.player == null) return false;
-        if (button == 0) {
-            var dims =
-                    idsToCenters.values().stream().map(Pair::getFirst).collect(Collectors.toSet()).stream().toList();
-            int atlasBgScaledSize = getAtlasBgScaledSize();
-            double x = (width / 2.0)-(atlasBgScaledSize/2.0);
-            double y = (height / 2.0)-(atlasBgScaledSize/2.0);
-            int scaledWidth = calcScaledWidth(100);
-            for (int i = 0; i < MAX_TAB_DISP; i++) {
-                int targetX = (int) x + (int) (29.5/32.0 * atlasBgScaledSize);
-                int targetY = (int) y +
-                        (int) (i * (4/32.0 * atlasBgScaledSize)) + (int) (1.0/16.0 * atlasBgScaledSize);
-                if (mouseX >= targetX && mouseX <= targetX + scaledWidth
-                        && mouseY >= targetY && mouseY <= targetY + scaledWidth) {
-                    int targetIdx = dimSelectorOffset + i;
-                    if (targetIdx >= dims.size()) {
-                        continue;
-                    }
-                    String newDim = dims.get(targetIdx);
-                    currentWorldSelected = newDim;
-                    // Set center map coords
-                    int[] coords = getCenterMapCoordsForDimension(newDim);
-                    currentXCenter = coords[0];
-                    currentZCenter = coords[1];
-                    // Reset offset & zoom
-                    mouseXOffset = 0;
-                    mouseYOffset = 0;
-                    zoomValue = ZOOM_BUCKET;
-                }
+    public boolean mouseClicked(MouseButtonEvent event, boolean doubleClick) {
+        if (minecraft == null || minecraft.player == null) return false;
+        if (event.button() != InputConstants.MOUSE_BUTTON_LEFT) return true;
+        double mouseX = event.x();
+        double mouseY = event.y();
+        panning = true;
+        lastPanX = mouseX;
+        lastPanY = mouseY;
+        List<String> dims = getDimensions();
+        int atlasBgScaledSize = getAtlasBgScaledSize();
+        double x = (width / 2.0) - (atlasBgScaledSize / 2.0);
+        double y = (height / 2.0) - (atlasBgScaledSize / 2.0);
+        int scaledWidth = calcScaledWidth(100);
+        for (int i = 0; i < MAX_TAB_DISP; i++) {
+            int targetX = (int) x + (int) (29.5 / 32.0 * atlasBgScaledSize);
+            int targetY = (int) y + (int) (i * (4 / 32.0 * atlasBgScaledSize)) + (int) (1.0 / 16.0 * atlasBgScaledSize);
+            if (mouseX >= targetX && mouseX <= targetX + scaledWidth
+                    && mouseY >= targetY && mouseY <= targetY + scaledWidth) {
+                int targetIdx = dimSelectorOffset + i;
+                if (targetIdx >= dims.size()) continue;
+                String newDim = dims.get(targetIdx);
+                currentWorldSelected = newDim;
+                int[] coords = getCenterMapCoordsForDimension(newDim);
+                currentXCenter = coords[0];
+                currentZCenter = coords[1];
+                resetView();
             }
-            var mapList = getMapIconList();
-            for (int k = 0; k < MAX_TAB_DISP; k++) {
-                int targetX = (int) x - (int) (1.0/16 * atlasBgScaledSize);
-                int targetY = (int) y + (int) (k * (4/32.0 * atlasBgScaledSize)) + (int) (1.0/16.0 * atlasBgScaledSize);
-                if (mouseX >= targetX && mouseX <= targetX + scaledWidth
-                        && mouseY >= targetY && mouseY <= targetY + scaledWidth) {
-                    int targetIdx = mapIconSelectorOffset + k;
-                    if (targetIdx >= mapList.size()) {
-                        continue;
-                    }
-                    var key = mapList.get(targetIdx).getKey();
-                    var stateIdStr = key.split("/")[0];
-                    var centers =
-                            idsToCenters.get(MapAtlasesAccessUtils.getMapIntFromString(stateIdStr)).getSecond();
-                    // Set center map coords
-                    currentXCenter = centers.get(0);
-                    currentZCenter = centers.get(1);
-                    // Reset offset & zoom
-                    mouseXOffset = 0;
-                    mouseYOffset = 0;
-                    zoomValue = ZOOM_BUCKET;
-                }
+        }
+        List<MapIcon> mapList = getMapIconList();
+        for (int k = 0; k < MAX_TAB_DISP; k++) {
+            int targetX = (int) x - (int) (1.0 / 16 * atlasBgScaledSize);
+            int targetY = (int) y + (int) (k * (4 / 32.0 * atlasBgScaledSize)) + (int) (1.0 / 16.0 * atlasBgScaledSize);
+            if (mouseX >= targetX && mouseX <= targetX + scaledWidth
+                    && mouseY >= targetY && mouseY <= targetY + scaledWidth) {
+                int targetIdx = mapIconSelectorOffset + k;
+                if (targetIdx >= mapList.size()) continue;
+                AtlasOverviewData.MapEntry entry = idsToCenters.get(mapList.get(targetIdx).mapId());
+                currentXCenter = entry.centerX();
+                currentZCenter = entry.centerZ();
+                resetView();
             }
         }
         return true;
     }
 
-    // ================== Drawing Utils ==================
-
-    public static void drawMapTextXZCoords(
-            DrawContext context,
-            int x,
-            int y,
-            int originOffsetWidth,
-            int originOffsetHeight,
-            float textScaling,
-            BlockPos blockPos
-    ) {
-        String coordsToDisplay = "X: "+blockPos.getX()+", Z: "+blockPos.getZ();
-        MapAtlasesHUD.drawScaledText(
-                context, x, y, coordsToDisplay, textScaling, originOffsetWidth, originOffsetHeight);
+    private void resetView() {
+        mouseXOffset = 0;
+        mouseYOffset = 0;
+        zoomValue = ZOOM_BUCKET;
     }
 
-    private void drawMap(
-            MatrixStack matrices,
-            MapInfo[][] mapGrid,
-            int gridX,
-            int gridY,
-            double mapTextX,
-            double mapTextY,
-            float mapTextureScale,
-            boolean drawPlayerIcons
-    ) {
-        var info = mapGrid[gridX][gridY];
-        if (info == null || client == null) return;
-        // Draw the map
-        double curMapTextX = mapTextX + (mapTextureScale * 128 * gridX);
-        double curMapTextY = mapTextY + (mapTextureScale * 128 * gridY);
-        VertexConsumerProvider.Immediate vcp;
-        vcp = VertexConsumerProvider.immediate(Tessellator.getInstance().getBuffer());
-        matrices.push();
-        matrices.translate(curMapTextX, curMapTextY, 0.0);
-        matrices.scale(mapTextureScale, mapTextureScale, -1);
-        // Remove the off-map player icons temporarily during render
-        Iterator<Map.Entry<String, MapIcon>> it = ((MapStateIntrfc) info.state)
-                .getFullIcons().entrySet().iterator();
-        List<Map.Entry<String, MapIcon>> removed = new ArrayList<>();
-        Optional<Integer> playerIconMapId = getPlayerIconMapId(mapGrid);
-        if (playerIconMapId.isEmpty() || info.id != playerIconMapId.get()) {
-            // Only remove the off-map icon if it's not the active map or its not the active dimension
-            while (it.hasNext()) {
-                Map.Entry<String, MapIcon> e = it.next();
-                if (!isMeaningfulMapIcon(e.getValue().getTypeId())
-                        || (e.getValue().getTypeId() == MapIcon.Type.PLAYER.getId() && !drawPlayerIcons)) {
-                    it.remove();
-                    removed.add(e);
-                }
-            }
+    // ================== Drawing Utils ==================
+
+    private void drawMap(GuiGraphicsExtractor graphics, MapInfo info, int gridX, int gridY, double mapTextX,
+                         double mapTextY, float mapTextureScale, Optional<Integer> playerIconMapId) {
+        if (minecraft == null) return;
+        boolean drawPlayerIcons = initialWorldSelected.equals(info.dimension);
+        boolean isPlayerMap = playerIconMapId.isPresent() && info.id == playerIconMapId.get();
+        MapRenderState renderState = new MapRenderState();
+        minecraft.getMapRenderer().extractRenderState(new MapId(info.id), info.state, renderState);
+        // Render states come out in the same order as the map's decorations
+        Iterator<MapDecoration> decorations = info.state.getDecorations().iterator();
+        renderState.decorations.removeIf(d -> {
+            if (!decorations.hasNext()) return false;
+            Holder<MapDecorationType> type = decorations.next().type();
+            // Only the map the player is on shows "player is off this map" markers
+            if (isPlayerMap) return false;
+            return !isMeaningfulMapIcon(type) || (type.is(MapDecorationTypes.PLAYER) && !drawPlayerIcons);
+        });
+        // GUI map drawing renders like an item frame and would skip player markers
+        for (var decoration : renderState.decorations) {
+            decoration.renderOnFrame = true;
         }
-        client.gameRenderer.getMapRenderer()
-                .draw(
-                        matrices,
-                        vcp,
-                        info.id,
-                        info.state,
-                        false,
-                        0xF000F0
-                );
-        vcp.draw();
-        matrices.pop();
-        // Re-add the off-map player icons after render
-        for (Map.Entry<String, MapIcon> e : removed) {
-            ((MapStateIntrfc) info.state).getFullIcons().put(e.getKey(), e.getValue());
-        }
+        var pose = graphics.pose();
+        pose.pushMatrix();
+        pose.translate((float) (mapTextX + (mapTextureScale * 128 * gridX)),
+                (float) (mapTextY + (mapTextureScale * 128 * gridY)));
+        pose.scale(mapTextureScale, mapTextureScale);
+        graphics.map(renderState);
+        pose.popMatrix();
     }
 
     // ================== Other Util Fns ==================
 
+    private List<String> getDimensions() {
+        return new ArrayList<>(idsToCenters.values().stream()
+                .map(AtlasOverviewData.MapEntry::dimension)
+                .collect(java.util.stream.Collectors.toCollection(LinkedHashSet::new)));
+    }
+
     private int[] getCenterMapCoordsForDimension(String dim) {
-        var dimIdsToCenters = getDimIdsToCenters(dim);
-        int centerMap;
-        if (dim.compareTo(initialWorldSelected) == 0) {
-            centerMap = MapAtlasesAccessUtils.getMapIntFromString(centerMapId);
-        } else {
-            centerMap = dimIdsToCenters.keySet().stream()
-                    .filter(mapId -> {
-                        if (client == null || client.world == null) return false;
-                        var state = client.world.getMapState(MapAtlasesAccessUtils.getMapStringFromInt(mapId));
-                        if (state == null) {
-                            return false;
-                        }
-                        return !((MapStateIntrfc) state).getFullIcons().entrySet().stream()
-                                .filter(e -> e.getValue().type().isAlwaysRendered())
-                                .collect(Collectors.toSet())
-                                .isEmpty();
-                    })
-                    .findAny().orElseGet(() -> dimIdsToCenters.keySet().stream().findAny().orElseThrow());
+        List<AtlasOverviewData.MapEntry> dimEntries = idsToCenters.values().stream()
+                .filter(e -> e.dimension().equals(dim)).toList();
+        AtlasOverviewData.MapEntry center = null;
+        if (dim.equals(initialWorldSelected)) {
+            center = idsToCenters.get(centerMapId);
         }
-        var entry = dimIdsToCenters.get(centerMap).getSecond();
-        return new int[]{entry.get(0), entry.get(1)};
+        if (center == null) {
+            // Prefer a map with a point of interest on it
+            center = dimEntries.stream().filter(e -> {
+                MapItemSavedData state = getClientMapData(e.id());
+                return state != null && mapContainsMeaningfulIcons(state);
+            }).findFirst().orElse(dimEntries.isEmpty() ? null : dimEntries.getFirst());
+        }
+        return center == null ? new int[]{currentXCenter, currentZCenter} : new int[]{center.centerX(), center.centerZ()};
+    }
+
+    private MapItemSavedData getClientMapData(int id) {
+        return minecraft == null || minecraft.level == null ? null : minecraft.level.getMapData(new MapId(id));
     }
 
     private int getAtlasBgScaledSize() {
-        if (client == null) return 16;
-        if (MapAtlasesMod.CONFIG != null) {
-            return (int) Math.floor(
-                    MapAtlasesMod.CONFIG.forceWorldMapScaling/100.0 * client.getWindow().getScaledHeight());
-        }
-        return (int) Math.floor(.8 * client.getWindow().getScaledHeight());
+        if (minecraft == null) return 16;
+        double fraction = config() != null ? config().forceWorldMapScaling / 100.0 : .8;
+        return (int) Math.floor(fraction * height);
     }
 
     private Optional<Integer> getPlayerIconMapId(MapInfo[][] mapGrid) {
-        if (currentWorldSelected.compareTo(initialWorldSelected) != 0) {
+        if (!currentWorldSelected.equals(initialWorldSelected) || minecraft == null || minecraft.player == null) {
             return Optional.empty();
         }
-        int zoomLevelDim = getZoomLevelDim();
         Optional<Integer> returnVal = Optional.empty();
         double minSquaredDist = Double.MAX_VALUE;
-        for (int gridX=0; gridX<zoomLevelDim; ++gridX)
-        for (int gridY=0; gridY<zoomLevelDim; ++gridY)
-        {
-            var info = mapGrid[gridX][gridY];
-            if (info == null) {
-                continue;
-            }
-            double distX = info.centerX - client.player.getX();
-            double distZ = info.centerZ - client.player.getZ();
-            double squaredDist = (distX*distX) + (distZ*distZ);
-            if (squaredDist < minSquaredDist) {
-                returnVal = Optional.of(info.id);
-                minSquaredDist = squaredDist;
+        for (MapInfo[] column : mapGrid) {
+            for (MapInfo info : column) {
+                if (info == null) continue;
+                double distX = info.centerX - minecraft.player.getX();
+                double distZ = info.centerZ - minecraft.player.getZ();
+                double squaredDist = (distX * distX) + (distZ * distZ);
+                if (squaredDist < minSquaredDist) {
+                    returnVal = Optional.of(info.id);
+                    minSquaredDist = squaredDist;
+                }
             }
         }
         return returnVal;
     }
 
-    private BlockPos getBlockPosForCursor(
-            int mouseX,
-            int mouseY,
-            int zoomLevelDim,
-            int centerScreenXCenter,
-            int centerScreenZCenter,
-            int atlasBgScaledSize,
-            double x,
-            double y,
-            double buffer
-    ) {
-        double atlasMapsRelativeMouseX = mapRangeValueToAnother(
-                mouseX, x + buffer, x + atlasBgScaledSize - buffer, -1.0, 1.0);
-        double atlasMapsRelativeMouseZ = mapRangeValueToAnother(
-                mouseY, y + buffer, y + atlasBgScaledSize - buffer, -1.0, 1.0);
+    private BlockPos getBlockPosForCursor(int mouseX, int mouseY, int zoomLevelDim, int centerScreenXCenter,
+                                          int centerScreenZCenter, int atlasBgScaledSize, double x, double y,
+                                          double buffer) {
+        double relX = mapRangeValueToAnother(mouseX, x + buffer, x + atlasBgScaledSize - buffer, -1.0, 1.0);
+        double relZ = mapRangeValueToAnother(mouseY, y + buffer, y + atlasBgScaledSize - buffer, -1.0, 1.0);
         return new BlockPos(
-                (int) (Math.floor(atlasMapsRelativeMouseX * zoomLevelDim * (atlasScale / 2.0)) + centerScreenXCenter),
+                (int) (Math.floor(relX * zoomLevelDim * (atlasScale / 2.0)) + centerScreenXCenter),
                 255,
-                (int) (Math.floor(atlasMapsRelativeMouseZ * zoomLevelDim * (atlasScale / 2.0)) + centerScreenZCenter));
+                (int) (Math.floor(relZ * zoomLevelDim * (atlasScale / 2.0)) + centerScreenZCenter));
     }
 
-    private boolean mapContainsMeaningfulIcons(MapState state) {
-        return ((MapStateIntrfc) state).getFullIcons().values().stream()
-                .anyMatch(i -> this.isMeaningfulMapIcon(i.getTypeId()));
+    private boolean mapContainsMeaningfulIcons(MapItemSavedData state) {
+        for (MapDecoration decoration : state.getDecorations()) {
+            if (isMeaningfulMapIcon(decoration.type())) return true;
+        }
+        return false;
     }
 
-    private boolean isMeaningfulMapIcon(Byte type) {
-        return type != MapIcon.Type.PLAYER_OFF_MAP.getId() && type != MapIcon.Type.PLAYER_OFF_LIMITS.getId();
+    private static boolean isMeaningfulMapIcon(Holder<MapDecorationType> type) {
+        return !type.is(MapDecorationTypes.PLAYER_OFF_MAP) && !type.is(MapDecorationTypes.PLAYER_OFF_LIMITS);
     }
 
-    private Map.Entry<String, MapState> findMapEntryForCenters(
-            Map<String, MapState> mapInfos,
-            String reqDimension,
-            int reqXCenter,
-            int reqZCenter
-    ) {
-        return mapInfos.entrySet().stream()
-                .filter(infoEntry -> {
-                    var mapId = MapAtlasesAccessUtils.getMapIntFromString(infoEntry.getKey());
-                    var dimAndCenters = idsToCenters.get(mapId);
-                    return idsToCenters.containsKey(mapId)
-                            && dimAndCenters.getFirst().compareTo(reqDimension) == 0
-                            && dimAndCenters.getSecond().get(0) == reqXCenter
-                            && dimAndCenters.getSecond().get(1) == reqZCenter;
-                        }
-                )
-                .findFirst().orElse(null);
+    /** Markers worth listing as bookmarks: anything that isn't a player or an item frame. */
+    private static boolean isPointOfInterest(Holder<MapDecorationType> type) {
+        return type.value().showOnItemFrame() && !type.is(MapDecorationTypes.FRAME);
     }
 
-    /**
-     * Computes the position of a map on a grid, such that (0,0) corresponds to
-     * the map at the center of the world.
-     * @param x,z The block position at the center of the map.
-     * @param mapSize The size of the map measured in blocks.
-     * @return The position of the map on the grid.
-     */
-    static private Vector2i BlockPosToMapTile(int x, int z, int mapSize){
-        int origin = (mapSize/2) - 64; //The blockpos at the center of the (0,0) map.
-        Vector2i tile = new Vector2i();
-        tile.x = (x-origin) / mapSize;
-        tile.y = (z-origin) / mapSize;
-        return tile;
+    /** Position of a map on a grid where (0,0) is the map at the centre of the world. */
+    private static Vector2i blockPosToMapTile(int x, int z, int mapSize) {
+        int origin = (mapSize / 2) - 64; // The block at the centre of the (0,0) map
+        return new Vector2i(Math.floorDiv(x - origin, mapSize), Math.floorDiv(z - origin, mapSize));
     }
 
-    /**
-     * Find all maps that will be renderered, and their corresponding position
-     * on the grid.
-     * @param region The dimensions of the grid, and its position in the atlas.
-     */
-    private MapInfo[][] CreateMapGrid(
-        Map<String, MapState> mapInfos,
-        String dimension,
-        Rect2i region
-    ) {
-        MapInfo[][] result = new MapInfo[region.getWidth()][region.getHeight()];
-
-        for (var entry : mapInfos.entrySet()){
-            int id = MapAtlasesAccessUtils.getMapIntFromString(entry.getKey());
-            var coords = idsToCenters.get(id);
-            if (!dimension.equals(coords.getFirst()))
-                continue;
-
-            var blockpos = idsToCenters.get(id).getSecond();
-            Vector2i tile = BlockPosToMapTile(blockpos.get(0), blockpos.get(1), atlasScale);
-            tile.x -= region.getX();
-            tile.y -= region.getY();
-
-            if (tile.x >= 0
-            &&  tile.y >= 0
-            &&  tile.x < region.getWidth()
-            &&  tile.y < region.getHeight()
-            ){
-                result[tile.x][tile.y] = new MapInfo(
-                    id,
-                    dimension,
-                    blockpos.get(0),
-                    blockpos.get(1),
-                    entry.getValue()
-                );
+    /** The atlas's maps that fall inside the visible region, placed on the grid. */
+    private MapInfo[][] createMapGrid(String dimension, int regionX, int regionY, int size) {
+        MapInfo[][] result = new MapInfo[size][size];
+        for (AtlasOverviewData.MapEntry entry : idsToCenters.values()) {
+            if (!dimension.equals(entry.dimension())) continue;
+            MapItemSavedData state = getClientMapData(entry.id());
+            if (state == null) continue;
+            Vector2i tile = blockPosToMapTile(entry.centerX(), entry.centerZ(), atlasScale);
+            tile.x -= regionX;
+            tile.y -= regionY;
+            if (tile.x >= 0 && tile.y >= 0 && tile.x < size && tile.y < size) {
+                result[tile.x][tile.y] = new MapInfo(entry.id(), dimension, entry.centerX(), entry.centerZ(), state);
             }
         }
-
         return result;
     }
 
@@ -571,14 +432,8 @@ public class MapAtlasesAtlasOverviewScreen extends HandledScreen<ScreenHandler> 
         return (2 * zoomLevel) + 1;
     }
 
-    private Map<Integer, Pair<String, List<Integer>>> getDimIdsToCenters(String worldKey) {
-        return idsToCenters.entrySet().stream()
-                .filter(t -> t.getValue().getFirst().compareTo(worldKey) == 0)
-                .collect(Collectors.toMap(Map.Entry::getKey, Map.Entry::getValue, (m1, m2) -> m1));
-    }
-
-    private double mapRangeValueToAnother(
-            double input, double inputStart, double inputEnd, double outputStart, double outputEnd) {
+    private double mapRangeValueToAnother(double input, double inputStart, double inputEnd, double outputStart,
+                                          double outputEnd) {
         double slope = (outputEnd - outputStart) / (inputEnd - inputStart);
         return outputStart + slope * (input - inputStart);
     }
@@ -592,12 +447,12 @@ public class MapAtlasesAtlasOverviewScreen extends HandledScreen<ScreenHandler> 
     }
 
     private int calcScaledWidth(int rawWidth) {
-        if (client == null) return 0;
-        return rawWidth * client.getWindow().getScaledHeight() / 1080;
+        return rawWidth * height / 1080;
     }
 
-    private String firstCharCapitalize(String source) {
+    private static String firstCharCapitalize(String source) {
         char[] array = source.toLowerCase(Locale.ROOT).toCharArray();
+        if (array.length == 0) return source;
         array[0] = Character.toUpperCase(array[0]);
         for (int j = 1; j < array.length; j++) {
             if (Character.isWhitespace(array[j - 1])) {
@@ -609,236 +464,122 @@ public class MapAtlasesAtlasOverviewScreen extends HandledScreen<ScreenHandler> 
 
     // ================== Dimension Selectors ==================
 
-    private void drawDimensionTooltip(
-            DrawContext context,
-            double x,
-            double y,
-            int atlasBgScaledSize
-    ) {
-        var dimensions =
-                idsToCenters.values().stream().map(Pair::getFirst).collect(Collectors.toSet()).stream().toList();
+    private void drawDimensionTooltip(GuiGraphicsExtractor graphics, double x, double y, int atlasBgScaledSize) {
+        List<String> dimensions = getDimensions();
         int scaledWidth = calcScaledWidth(100);
         for (int i = 0; i < MAX_TAB_DISP; i++) {
-            if (rawMouseXMoved >= (x + (int) (29.5/32.0 * atlasBgScaledSize))
-                    && rawMouseXMoved <= (x + (int) (29.5/32.0 * atlasBgScaledSize) + scaledWidth)
-                    && rawMouseYMoved >= (y + (int) (i * (4/32.0 * atlasBgScaledSize)) + (int) (1.0/16.0 * atlasBgScaledSize))
-                    && rawMouseYMoved <= (y + (int) (i * (4/32.0 * atlasBgScaledSize)) + (int) (1.0/16.0 * atlasBgScaledSize)) + scaledWidth) {
+            double tabX = x + (int) (29.5 / 32.0 * atlasBgScaledSize);
+            double tabY = y + (int) (i * (4 / 32.0 * atlasBgScaledSize)) + (int) (1.0 / 16.0 * atlasBgScaledSize);
+            if (rawMouseXMoved >= tabX && rawMouseXMoved <= tabX + scaledWidth
+                    && rawMouseYMoved >= tabY && rawMouseYMoved <= tabY + scaledWidth) {
                 int targetIdx = dimSelectorOffset + i;
-                if (targetIdx >= dimensions.size()) {
-                    continue;
-                }
-                Identifier dimRegistry = new Identifier(dimensions.get(targetIdx));
-                String dimName;
-                if (dimRegistry.getNamespace().compareTo("minecraft") == 0) {
-                    dimName = dimRegistry.getPath().toString().replace("_", " ");
-                } else {
-                    dimName = dimRegistry.toString().toString().replace("_", " ").replace(":", " ");
-                }
-                dimName = firstCharCapitalize(dimName);
-                assert client != null;
-                context.drawTooltip(client.textRenderer, Text.of(dimName), (int) rawMouseXMoved, (int) rawMouseYMoved);
+                if (targetIdx >= dimensions.size()) continue;
+                Identifier dimRegistry = Identifier.parse(dimensions.get(targetIdx));
+                String dimName = dimRegistry.getNamespace().equals("minecraft")
+                        ? dimRegistry.getPath().replace("_", " ")
+                        : dimRegistry.toString().replace("_", " ").replace(":", " ");
+                graphics.setTooltipForNextFrame(font, Component.literal(firstCharCapitalize(dimName)),
+                        (int) rawMouseXMoved, (int) rawMouseYMoved);
                 return;
             }
         }
     }
 
-    private void drawDimensionSelectors(
-            DrawContext context,
-            double x,
-            double y,
-            int atlasBgScaledSize
-    ) {
-        var dimensions =
-                idsToCenters.values().stream().map(Pair::getFirst).collect(Collectors.toSet()).stream().toList();
-        int scaledWidth;
+    private void drawDimensionSelectors(GuiGraphicsExtractor graphics, double x, double y, int atlasBgScaledSize) {
+        List<String> dimensions = getDimensions();
         for (int i = 0; i < MAX_TAB_DISP; i++) {
             int targetIdx = dimSelectorOffset + i;
-            if (targetIdx >= dimensions.size()) {
-                continue;
-            }
-            var dim = dimensions.get(targetIdx);
-            scaledWidth = calcScaledWidth(100);
-            // Draw selector
-            Identifier selectionPage = (dim.compareTo(currentWorldSelected) == 0) ? PAGE_SELECTED : PAGE_UNSELECTED;
-            RenderSystem.setShaderTexture(0, selectionPage);
-            context.drawTexture(
-                    selectionPage,
-                    (int) x + (int) (29.5/32.0 * atlasBgScaledSize),
-                    (int) y + (int) (i * (4/32.0 * atlasBgScaledSize)) + (int) (1.0/16.0 * atlasBgScaledSize),
-                    0,
-                    0,
-                    scaledWidth,
-                    scaledWidth,
-                    scaledWidth,
-                    scaledWidth
-            );
-            // Draw Icon
-            Identifier dimensionPage;
-            if (dim.compareTo("minecraft:overworld") == 0) {
-                dimensionPage = PAGE_OVERWORLD;
-            } else if (dim.compareTo("minecraft:the_nether") == 0) {
-                dimensionPage = PAGE_NETHER;
-            } else if (dim.compareTo("minecraft:the_end") == 0) {
-                dimensionPage = PAGE_END;
-            } else {
-                dimensionPage = PAGE_OTHER;
-            }
-            RenderSystem.setShaderTexture(0, dimensionPage);
+            if (targetIdx >= dimensions.size()) continue;
+            String dim = dimensions.get(targetIdx);
+            int scaledWidth = calcScaledWidth(100);
+            Identifier selectionPage = dim.equals(currentWorldSelected) ? PAGE_SELECTED : PAGE_UNSELECTED;
+            graphics.blit(RenderPipelines.GUI_TEXTURED, selectionPage,
+                    (int) x + (int) (29.5 / 32.0 * atlasBgScaledSize),
+                    (int) y + (int) (i * (4 / 32.0 * atlasBgScaledSize)) + (int) (1.0 / 16.0 * atlasBgScaledSize),
+                    0, 0, scaledWidth, scaledWidth, scaledWidth, scaledWidth);
+            Identifier dimensionPage = switch (dim) {
+                case "minecraft:overworld" -> PAGE_OVERWORLD;
+                case "minecraft:the_nether" -> PAGE_NETHER;
+                case "minecraft:the_end" -> PAGE_END;
+                default -> PAGE_OTHER;
+            };
             scaledWidth = calcScaledWidth(75);
-            context.drawTexture(
-                    dimensionPage,
-                    (int) x + (int) (30.0/32.0 * atlasBgScaledSize),
-                    (int) y + (int) (i * (4/32.0 * atlasBgScaledSize)) + (int) (4.0/64.0 * atlasBgScaledSize),
-                    0,
-                    0,
-                    scaledWidth,
-                    scaledWidth,
-                    scaledWidth,
-                    scaledWidth
-            );
+            graphics.blit(RenderPipelines.GUI_TEXTURED, dimensionPage,
+                    (int) x + (int) (30.0 / 32.0 * atlasBgScaledSize),
+                    (int) y + (int) (i * (4 / 32.0 * atlasBgScaledSize)) + (int) (4.0 / 64.0 * atlasBgScaledSize),
+                    0, 0, scaledWidth, scaledWidth, scaledWidth, scaledWidth);
         }
     }
 
     // ================== Map Icon Selectors ==================
 
-    private List<Map.Entry<String, MapIcon>> getMapIconList() {
-        var mapInfos = MapAtlasesAccessUtils.getAllMapInfoFromAtlas(client.world, atlas);
-        // Map of <"MapStateId/MapIconId": MapIcon>
-        Map<String, MapIcon> mapIcons = new HashMap<>();
-        for (var state : mapInfos.entrySet())
-        if  (state != null && currentWorldSelected.equals(getMapStateDimKey(state.getValue())))
-        {
-            var fullIcons = ((MapStateIntrfc) state.getValue()).getFullIcons();
-            var stateString = state.getKey();
-            var keptIcons = fullIcons.entrySet().stream()
-                    .filter(t -> t.getValue().type().isAlwaysRendered())
-                    .map(t -> new AbstractMap.SimpleEntry<>(stateString + "/" + t.getKey(), t.getValue()))
-                    .collect(Collectors.toMap(Map.Entry::getKey, Map.Entry::getValue));
-            mapIcons.putAll(keptIcons);
+    private List<MapIcon> getMapIconList() {
+        List<MapIcon> icons = new ArrayList<>();
+        for (AtlasOverviewData.MapEntry entry : idsToCenters.values()) {
+            if (!currentWorldSelected.equals(entry.dimension())) continue;
+            MapItemSavedData state = getClientMapData(entry.id());
+            if (state == null) continue;
+            for (MapDecoration decoration : state.getDecorations()) {
+                if (isPointOfInterest(decoration.type())) {
+                    icons.add(new MapIcon(entry.id(), decoration));
+                }
+            }
         }
-        return mapIcons.entrySet().stream().toList();
+        return icons;
     }
 
-    private void drawMapIconSelectors(DrawContext context, double x, double y, int atlasBgScaledSize) {
-        if (client == null) return;
+    private void drawMapIconSelectors(GuiGraphicsExtractor graphics, double x, double y, int atlasBgScaledSize) {
         int scaledWidth = calcScaledWidth(100);
-        var mapList = getMapIconList();
+        List<MapIcon> mapList = getMapIconList();
         for (int k = 0; k < MAX_TAB_DISP; k++) {
             int targetIdx = mapIconSelectorOffset + k;
-            if (targetIdx >= mapList.size()) {
-                continue;
-            }
-            var matrices = context.getMatrices();
-            var mapIconE = mapList.get(targetIdx);
-            // Draw selector
-            var mapIdStr = mapIconE.getKey().split("/")[0];
-            var centers = idsToCenters.get(MapAtlasesAccessUtils.getMapIntFromString(mapIdStr)).getSecond();
-            if (currentXCenter == centers.get(0) && currentZCenter == centers.get(1)) {
-                RenderSystem.setShaderTexture(0, PAGE_SELECTED);
-            } else {
-                RenderSystem.setShaderTexture(0, PAGE_UNSELECTED);
-            }
-            drawTextureFlippedX(
-                    context,
-                    (int) x - (int) (1.0/16 * atlasBgScaledSize),
-                    (int) y + (int) (k * (4/32.0 * atlasBgScaledSize)) + (int) (1.0/16.0 * atlasBgScaledSize),
-                    0,
-                    0,
-                    scaledWidth,
-                    scaledWidth,
-                    scaledWidth,
-                    scaledWidth
-            );
-
-            // Draw map Icon
-            var mapIcon = mapIconE.getValue();
-            matrices.push();
-            matrices.translate(
-                    x,
-                    (int) y + (int) (k * (4/32.0 * atlasBgScaledSize)) + (int) (1.75/16.0 * atlasBgScaledSize),
-                    1
-            );
-            matrices.multiply(RotationAxis.POSITIVE_Z.rotationDegrees((float)(mapIcon.rotation() * 360) / 16.0F));
-            matrices.scale((0.25f * scaledWidth) ,(0.25f * scaledWidth), 1);
-            matrices.translate(-0.125D, 0.125D, -1.0D);
-            byte b = mapIcon.getTypeId();
-            float g = (float)(b % 16 + 0) / 16.0F;
-            float h = (float)(b / 16 + 0) / 16.0F;
-            float l = (float)(b % 16 + 1) / 16.0F;
-            float m = (float)(b / 16 + 1) / 16.0F;
-            Matrix4f matrix4f2 = matrices.peek().getPositionMatrix();
-            int light = 0xF000F0;
-            VertexConsumerProvider.Immediate vcp = VertexConsumerProvider.immediate(Tessellator.getInstance().getBuffer());
-            VertexConsumer vertexConsumer2 = vcp.getBuffer(MAP_ICONS);
-            vertexConsumer2.vertex(matrix4f2, -1.0F, 1.0F, (float)k * 0.001F)
-                    .color(255, 255, 255, 255).texture(g, h).light(light).next();
-            vertexConsumer2.vertex(matrix4f2, 1.0F, 1.0F, (float)k * 0.002F)
-                    .color(255, 255, 255, 255).texture(l, h).light(light).next();
-            vertexConsumer2.vertex(matrix4f2, 1.0F, -1.0F, (float)k * 0.003F)
-                    .color(255, 255, 255, 255).texture(l, m).light(light).next();
-            vertexConsumer2.vertex(matrix4f2, -1.0F, -1.0F, (float)k * 0.004F)
-                    .color(255, 255, 255, 255).texture(g, m).light(light).next();
-            vcp.draw();
-            matrices.pop();
+            if (targetIdx >= mapList.size()) continue;
+            MapIcon icon = mapList.get(targetIdx);
+            AtlasOverviewData.MapEntry entry = idsToCenters.get(icon.mapId());
+            boolean selected = currentXCenter == entry.centerX() && currentZCenter == entry.centerZ();
+            int tabX = (int) x - (int) (1.0 / 16 * atlasBgScaledSize);
+            int tabY = (int) y + (int) (k * (4 / 32.0 * atlasBgScaledSize)) + (int) (1.0 / 16.0 * atlasBgScaledSize);
+            // Tab, mirrored to face left
+            var pose = graphics.pose();
+            pose.pushMatrix();
+            pose.translate(tabX + scaledWidth, tabY);
+            pose.scale(-1, 1);
+            graphics.blit(RenderPipelines.GUI_TEXTURED, selected ? PAGE_SELECTED : PAGE_UNSELECTED, 0, 0, 0, 0,
+                    scaledWidth, scaledWidth, scaledWidth, scaledWidth);
+            pose.popMatrix();
+            // The marker itself
+            MapDecoration decoration = icon.decoration();
+            var sprite = graphics.getSprite(new SpriteId(Sheets.MAP_DECORATIONS_SHEET, decoration.getSpriteLocation()));
+            int iconSize = Math.max(1, (int) (0.5f * scaledWidth));
+            pose.pushMatrix();
+            pose.translate((float) x, (float) (y + (int) (k * (4 / 32.0 * atlasBgScaledSize))
+                    + (int) (1.75 / 16.0 * atlasBgScaledSize)));
+            pose.rotate((float) Math.toRadians(decoration.rot() * 360 / 16.0F));
+            graphics.blitSprite(RenderPipelines.GUI_TEXTURED, sprite, -iconSize / 2, -iconSize / 2, iconSize, iconSize);
+            pose.popMatrix();
         }
     }
 
-    private void drawTextureFlippedX(DrawContext context, int x, int y, float u, float v, int width, int height, int textureWidth, int textureHeight) {
-        var matrices = context.getMatrices();
-        matrices.push();
-        RenderSystem.setShader(GameRenderer::getPositionTexProgram);
-        BufferBuilder bufferBuilder = Tessellator.getInstance().getBuffer();
-        bufferBuilder.begin(VertexFormat.DrawMode.QUADS, VertexFormats.POSITION_TEXTURE);
-        float u0 = (u + (float)width) / (float)textureWidth;
-        float u1 = (u + 0.0F) / (float)textureWidth;
-        float v0 = (v + 0.0F) / (float)textureHeight;
-        float v1 = (v + (float)height) / (float)textureHeight;
-        bufferBuilder.vertex(matrices.peek().getPositionMatrix(), (float)x, (float)y + height,  0.00001F).texture(u0, v1).next();
-        bufferBuilder.vertex(matrices.peek().getPositionMatrix(), (float)x + width, (float)y + height,  0.00002F).texture(u1, v1).next();
-        bufferBuilder.vertex(matrices.peek().getPositionMatrix(), (float)x + width, (float)y,  0.00003F).texture(u1, v0).next();
-        bufferBuilder.vertex(matrices.peek().getPositionMatrix(), (float)x, (float)y,  0.00004F).texture(u0, v0).next();
-        BufferRenderer.drawWithGlobalProgram(bufferBuilder.end());
-        matrices.pop();
-    }
-
-    private void drawMapIconTooltip(
-            DrawContext context,
-            double x,
-            double y,
-            int atlasBgScaledSize
-    ) {
+    private void drawMapIconTooltip(GuiGraphicsExtractor graphics, double x, double y, int atlasBgScaledSize) {
         int scaledWidth = calcScaledWidth(100);
-        var mapList = getMapIconList();
+        List<MapIcon> mapList = getMapIconList();
         for (int k = 0; k < MAX_TAB_DISP; k++) {
             int targetIdx = mapIconSelectorOffset + k;
-            if (targetIdx >= mapList.size()) {
-                continue;
-            }
-            var entry = mapList.get(targetIdx);
-            var stateIdStr = entry.getKey().split("/")[0];
-            var stateId = MapAtlasesAccessUtils.getMapIntFromString(stateIdStr);
-            var dimAndCenters = idsToCenters.get(stateId);
-            var mapState = client.world.getMapState(stateIdStr);
-            if (mapState == null) continue;
-            var mapIcon = entry.getValue();
-            var mapIconText = mapIcon.text() == null
-                    ? MutableText.of(new PlainTextContent.Literal(
-                            firstCharCapitalize(mapIcon.type().name().replace("_", " "))))
-                    : mapIcon.text();
-            if (rawMouseXMoved >= (int) x - (int) (1.0/16 * atlasBgScaledSize)
-                    && rawMouseXMoved <= (int) x - (int) (1.0/16 * atlasBgScaledSize) + scaledWidth
-                    && rawMouseYMoved >= (int) y + (int) (k * (4/32.0 * atlasBgScaledSize)) + (int) (1.0/16.0 * atlasBgScaledSize)
-                    && rawMouseYMoved <= (int) y + (int) (k * (4/32.0 * atlasBgScaledSize)) + (int) (1.0/16.0 * atlasBgScaledSize) + scaledWidth) {
-                // draw text
-                PlainTextContent.Literal coordsText = new PlainTextContent.Literal(
-                        "X: " + (int) (dimAndCenters.getSecond().get(0) - (atlasScale / 2.0d) + ((atlasScale / 2.0d) * ((mapIcon.x() + 128) / 128.0d)))
-                                + ", Z: "
-                                + (int) (dimAndCenters.getSecond().get(1) - (atlasScale / 2.0d) + ((atlasScale / 2.0d) * ((mapIcon.z() + 128) / 128.0d)))
-                );
-                MutableText formattedCoords = MutableText.of(coordsText).formatted(Formatting.GRAY);
-                context.drawTooltip(client.textRenderer, List.of(mapIconText, formattedCoords), (int) rawMouseXMoved, (int) rawMouseYMoved);
-                return;
-            }
+            if (targetIdx >= mapList.size()) continue;
+            int tabX = (int) x - (int) (1.0 / 16 * atlasBgScaledSize);
+            int tabY = (int) y + (int) (k * (4 / 32.0 * atlasBgScaledSize)) + (int) (1.0 / 16.0 * atlasBgScaledSize);
+            if (rawMouseXMoved < tabX || rawMouseXMoved > tabX + scaledWidth
+                    || rawMouseYMoved < tabY || rawMouseYMoved > tabY + scaledWidth) continue;
+            MapIcon icon = mapList.get(targetIdx);
+            MapDecoration decoration = icon.decoration();
+            AtlasOverviewData.MapEntry entry = idsToCenters.get(icon.mapId());
+            Component name = decoration.name().orElseGet(() -> Component.literal(firstCharCapitalize(
+                    decoration.type().value().assetId().getPath().replace("_", " "))));
+            int blockX = (int) (entry.centerX() - (atlasScale / 2.0d) + ((atlasScale / 2.0d) * ((decoration.x() + 128) / 128.0d)));
+            int blockZ = (int) (entry.centerZ() - (atlasScale / 2.0d) + ((atlasScale / 2.0d) * ((decoration.y() + 128) / 128.0d)));
+            Component coords = Component.literal("X: " + blockX + ", Z: " + blockZ).withStyle(ChatFormatting.GRAY);
+            graphics.setComponentTooltipForNextFrame(font, List.of(name, coords), (int) rawMouseXMoved, (int) rawMouseYMoved);
+            return;
         }
     }
 }

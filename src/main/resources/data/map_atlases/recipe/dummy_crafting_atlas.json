@@ -1,0 +1,13 @@
+{
+  "type": "minecraft:crafting_shapeless",
+  "category": "misc",
+  "ingredients": [
+    "minecraft:book",
+    "#map_atlases:sticky_crafting_items",
+    "map_atlases:dummy_filled_map"
+  ],
+  "result": {
+    "id": "map_atlases:atlas",
+    "count": 1
+  }
+}

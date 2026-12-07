@@ -1,189 +1,88 @@
 package pepjebs.mapatlases.utils;
 
-import dev.emi.trinkets.api.TrinketsApi;
 import net.fabricmc.loader.api.FabricLoader;
-import net.minecraft.entity.player.PlayerEntity;
-import net.minecraft.entity.player.PlayerInventory;
-import net.minecraft.inventory.CraftingInventory;
-import net.minecraft.inventory.RecipeInputInventory;
-import net.minecraft.item.FilledMapItem;
-import net.minecraft.item.ItemStack;
-import net.minecraft.item.Items;
-import net.minecraft.item.map.MapState;
-import net.minecraft.nbt.NbtCompound;
-import net.minecraft.server.network.ServerPlayerEntity;
-import net.minecraft.server.world.ServerWorld;
-import net.minecraft.world.World;
+import net.minecraft.core.component.DataComponents;
+import net.minecraft.nbt.CompoundTag;
+import net.minecraft.world.entity.player.Inventory;
+import net.minecraft.world.entity.player.Player;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.Items;
+import net.minecraft.world.item.MapItem;
+import net.minecraft.world.item.component.CustomData;
+import net.minecraft.world.level.Level;
+import net.minecraft.world.level.saveddata.maps.MapId;
+import net.minecraft.world.level.saveddata.maps.MapItemSavedData;
+import org.jetbrains.annotations.Nullable;
 import pepjebs.mapatlases.MapAtlasesMod;
+import pepjebs.mapatlases.compat.TrinketsCompat;
+import pepjebs.mapatlases.item.AtlasContents;
 import pepjebs.mapatlases.item.MapAtlasItem;
-import pepjebs.mapatlases.mixin.plugin.MapAtlasesMixinPlugin;
 
-import java.security.InvalidParameterException;
-import java.util.*;
+import java.util.Arrays;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
 import java.util.stream.Collectors;
 
 public class MapAtlasesAccessUtils {
 
-    public static MapState getFirstMapStateFromAtlas(World world, ItemStack atlas) {
-        return getMapStateByIndexFromAtlas(world, atlas, 0);
+    // Pre-26.3 atlases kept these in their item NBT (now inside minecraft:custom_data)
+    private static final String LEGACY_MAPS = "maps";
+    private static final String LEGACY_EMPTY = "empty";
+
+    // ================== Atlas contents ==================
+
+    /** The atlas's contents, or null if the atlas is inactive. */
+    @Nullable
+    public static AtlasContents getContents(ItemStack atlas) {
+        AtlasContents contents = atlas.get(MapAtlasesMod.ATLAS_CONTENTS);
+        if (contents != null) return contents;
+        CustomData data = atlas.get(DataComponents.CUSTOM_DATA);
+        if (data == null) return null;
+        CompoundTag tag = data.copyTag();
+        if (!tag.contains(LEGACY_MAPS) && !tag.contains(LEGACY_EMPTY)) return null;
+        int[] ids = tag.getIntArray(LEGACY_MAPS).orElse(new int[0]);
+        return new AtlasContents(Arrays.stream(ids).boxed().toList(), tag.getIntOr(LEGACY_EMPTY, 0));
     }
 
-    public static MapState getMapStateByIndexFromAtlas(World world, ItemStack atlas, int i) {
-        if (atlas.getNbt() == null) return null;
-        int[] mapIds = Arrays.stream(atlas.getNbt().getIntArray(MapAtlasItem.MAP_LIST_NBT)).toArray();
-        if (i < 0 || i >= mapIds.length) return null;
-        ItemStack map = createMapItemStackFromId(mapIds[i]);
-        return FilledMapItem.getMapState(FilledMapItem.getMapId(map), world);
+    public static AtlasContents getContentsOrEmpty(ItemStack atlas) {
+        AtlasContents contents = getContents(atlas);
+        return contents != null ? contents : AtlasContents.EMPTY;
     }
 
-    public static ItemStack createMapItemStackFromId(int id) {
-        ItemStack map = new ItemStack(Items.FILLED_MAP);
-        NbtCompound tag = new NbtCompound();
-        tag.putInt("map", id);
-        map.setNbt(tag);
-        return map;
-    }
-
-    public static String getMapStringFromInt(int i) {
-        return "map_" + i;
-    }
-
-    public static int getMapIntFromString(String id) {
-        if (id == null) {
-            MapAtlasesMod.LOGGER.error("Encountered null id when fetching map name. Env: "
-                    + FabricLoader.getInstance().getEnvironmentType());
-            return 0;
-        }
-        return Integer.parseInt(id.substring(4));
-    }
-
-    public static Map<String, MapState> getAllMapInfoFromAtlas(World world, ItemStack atlas) {
-        if (atlas.getNbt() == null) return new HashMap<>();
-        int[] mapIds = Arrays.stream(atlas.getNbt().getIntArray(MapAtlasItem.MAP_LIST_NBT)).toArray();
-        Map<String, MapState> mapStates = new HashMap<>();
-        for (int mapId : mapIds) {
-            String mapName = FilledMapItem.getMapName(mapId);
-            MapState state = world.getMapState(mapName);
-            if (state == null && world instanceof ServerWorld) {
-                ItemStack map = createMapItemStackFromId(mapId);
-                state = FilledMapItem.getMapState(map, world);
-            }
-            if (state != null) {
-                mapStates.put(mapName, state);
+    public static void setContents(ItemStack atlas, AtlasContents contents) {
+        atlas.set(MapAtlasesMod.ATLAS_CONTENTS, contents);
+        CustomData data = atlas.get(DataComponents.CUSTOM_DATA);
+        if (data != null) {
+            CompoundTag tag = data.copyTag();
+            if (tag.contains(LEGACY_MAPS) || tag.contains(LEGACY_EMPTY)) {
+                tag.remove(LEGACY_MAPS);
+                tag.remove(LEGACY_EMPTY);
+                if (tag.isEmpty()) atlas.remove(DataComponents.CUSTOM_DATA);
+                else atlas.set(DataComponents.CUSTOM_DATA, CustomData.of(tag));
             }
         }
-        return mapStates;
     }
 
-    public static Map<String, MapState> getCurrentDimMapInfoFromAtlas(World world, ItemStack atlas) {
-        return getAllMapInfoFromAtlas(world, atlas)
-                .entrySet()
-                .stream()
-                .filter(state -> state.getValue().dimension.getValue().compareTo(world.getRegistryKey().getValue()) == 0)
-                .collect(Collectors.toMap(Map.Entry::getKey, Map.Entry::getValue));
-    }
-
-    public static ItemStack getAtlasFromInventory(PlayerInventory inventory) {
-        return inventory.main.stream()
-                .filter(i -> i != null && i.isOf(MapAtlasesMod.MAP_ATLAS))
-                .findFirst().orElse(null);
-    }
-
-    public static ItemStack getAtlasFromPlayerByConfig(PlayerEntity entity) {
-        PlayerInventory inventory = entity.getInventory();
-        ItemStack itemStack =  inventory.main.stream()
-                .limit(9)
-                .filter(i -> i != null && i.isOf(MapAtlasesMod.MAP_ATLAS))
-                .findFirst().orElse(null);
-
-        if (MapAtlasesMod.CONFIG != null) {
-            if(MapAtlasesMod.CONFIG.activationLocation.equals("INVENTORY")) {
-                itemStack =  getAtlasFromInventory(inventory);
-            } else if (MapAtlasesMod.CONFIG.activationLocation.equals("HANDS")) {
-                itemStack = null;
-                ItemStack mainHand = inventory.main.get(inventory.selectedSlot);
-                if (mainHand.getItem() == MapAtlasesMod.MAP_ATLAS)
-                    itemStack = mainHand;
-            }
-        }
-        if (itemStack == null && inventory.offHand.get(0).getItem() == MapAtlasesMod.MAP_ATLAS)
-            itemStack = inventory.offHand.get(0);
-        if (itemStack == null
-                && MapAtlasesMixinPlugin.isTrinketsLoaded()
-                && TrinketsApi.getTrinketComponent(entity).isPresent()
-                && TrinketsApi.getTrinketComponent(entity).get().getEquipped(MapAtlasesMod.MAP_ATLAS).size() > 0) {
-            itemStack = TrinketsApi.getTrinketComponent(entity)
-                    .get().getEquipped(MapAtlasesMod.MAP_ATLAS).get(0).getRight();
-        }
-        return itemStack != null ? itemStack : ItemStack.EMPTY;
-    }
-
-    public static List<ItemStack> getItemStacksFromGrid(RecipeInputInventory inv) {
-        List<ItemStack> itemStacks = new ArrayList<>();
-        for(int i = 0; i < inv.size(); i++) {
-            if (!inv.getStack(i).isEmpty()) {
-                itemStacks.add(inv.getStack(i).copy());
-            }
-        }
-        return itemStacks;
-    }
-
-    public static String getPlayerDimKey(PlayerEntity player) {
-        return player.getWorld().getRegistryKey().getValue().toString();
-    }
-
-    public static String getMapStateDimKey(MapState state) {
-        return state.dimension.getValue().toString();
-    }
-
-    public static double distanceBetweenMapStateAndPlayer(
-            MapState mapState,
-            PlayerEntity player
-    ) {
-        return Math.hypot(Math.abs(mapState.centerX - player.getX()),Math.abs(mapState.centerZ - player.getZ()));
-    }
-
-    public static Map.Entry<String, MapState> getActiveAtlasMapStateServer(
-            Map<String, MapState> currentDimMapInfos,
-            ServerPlayerEntity player) {
-        Map.Entry<String, MapState> minDistState = null;
-        for (Map.Entry<String, MapState> state : currentDimMapInfos.entrySet()) {
-            if (minDistState == null) {
-                minDistState = state;
-                continue;
-            }
-            if (distanceBetweenMapStateAndPlayer(minDistState.getValue(), player) >
-                    distanceBetweenMapStateAndPlayer(state.getValue(), player)) {
-                minDistState = state;
-            }
-        }
-        return minDistState;
+    public static List<Integer> getMapIdsFromItemStack(ItemStack atlas) {
+        return getContentsOrEmpty(atlas).mapIds();
     }
 
     public static int getEmptyMapCountFromItemStack(ItemStack atlas) {
-        NbtCompound tag = atlas.getNbt();
-        return tag != null && tag.contains(MapAtlasItem.EMPTY_MAP_NBT) ? tag.getInt(MapAtlasItem.EMPTY_MAP_NBT) : 0;
-    }
-
-    public static int[] getMapIdsFromItemStack(ItemStack atlas) {
-        NbtCompound tag = atlas.getNbt();
-        return tag != null && tag.contains(MapAtlasItem.MAP_LIST_NBT)
-                ? tag.getIntArray(MapAtlasItem.MAP_LIST_NBT)
-                : new int[]{};
+        return getContentsOrEmpty(atlas).emptyMaps();
     }
 
     public static boolean hasAnyMap(ItemStack atlas) {
-        return getMapIdsFromItemStack(atlas).length > 0;
+        return !getMapIdsFromItemStack(atlas).isEmpty();
     }
 
     public static int getMapCountFromItemStack(ItemStack atlas) {
-        return getMapIdsFromItemStack(atlas).length;
+        return getMapIdsFromItemStack(atlas).size();
     }
 
     public static int getMapCountToAdd(ItemStack atlas, ItemStack bottomItem) {
         int amountToAdd = bottomItem.getCount();
-        int existingMapCount = MapAtlasesAccessUtils.getMapCountFromItemStack(atlas)
-                + MapAtlasesAccessUtils.getEmptyMapCountFromItemStack(atlas);
+        int existingMapCount = getMapCountFromItemStack(atlas) + getEmptyMapCountFromItemStack(atlas);
         if (MapAtlasesMod.CONFIG != null) {
             amountToAdd *= MapAtlasesMod.CONFIG.mapEntryValueMultiplier;
         }
@@ -194,14 +93,106 @@ public class MapAtlasesAccessUtils {
         return amountToAdd;
     }
 
-    public static int getAtlasBlockScale(World world, ItemStack atlas) {
-        if (world == null) {
-            throw new InvalidParameterException("Given World was null");
+    // ================== Map data ==================
+
+    @Nullable
+    public static MapItemSavedData getMapData(Level level, int id) {
+        MapItemSavedData data = MapItem.getSavedData(new MapId(id), level);
+        if (data != null) MapItemSavedDataExt.tag(data, id);
+        return data;
+    }
+
+    @Nullable
+    public static MapItemSavedData getFirstMapStateFromAtlas(Level level, ItemStack atlas) {
+        for (int id : getMapIdsFromItemStack(atlas)) {
+            MapItemSavedData data = getMapData(level, id);
+            if (data != null) return data;
         }
-        if (atlas.getItem() != MapAtlasesMod.MAP_ATLAS) {
-            throw new InvalidParameterException("Given ItemStack was not an Atlas");
+        return null;
+    }
+
+    /** All of the atlas's maps that this side knows about, keyed by map id (in atlas order). */
+    public static Map<Integer, MapItemSavedData> getAllMapInfoFromAtlas(Level level, ItemStack atlas) {
+        Map<Integer, MapItemSavedData> result = new LinkedHashMap<>();
+        for (int id : getMapIdsFromItemStack(atlas)) {
+            MapItemSavedData data = getMapData(level, id);
+            if (data != null) result.put(id, data);
         }
-        var mapState = getFirstMapStateFromAtlas(world, atlas);
-        return (1 << mapState.scale) * 128;
+        return result;
+    }
+
+    /** Server only: client-side map data doesn't know its real dimension. */
+    public static Map<Integer, MapItemSavedData> getCurrentDimMapInfoFromAtlas(Level level, ItemStack atlas) {
+        return getAllMapInfoFromAtlas(level, atlas).entrySet().stream()
+                .filter(e -> e.getValue().dimension.equals(level.dimension()))
+                .collect(Collectors.toMap(Map.Entry::getKey, Map.Entry::getValue, (a, b) -> a, LinkedHashMap::new));
+    }
+
+    public static double distanceBetweenMapStateAndPlayer(MapItemSavedData data, Player player) {
+        return Math.hypot(Math.abs(data.centerX - player.getX()), Math.abs(data.centerZ - player.getZ()));
+    }
+
+    @Nullable
+    public static Map.Entry<Integer, MapItemSavedData> getActiveAtlasMapStateServer(
+            Map<Integer, MapItemSavedData> currentDimMapInfos, Player player) {
+        Map.Entry<Integer, MapItemSavedData> minDistState = null;
+        for (Map.Entry<Integer, MapItemSavedData> state : currentDimMapInfos.entrySet()) {
+            if (minDistState == null || distanceBetweenMapStateAndPlayer(minDistState.getValue(), player)
+                    > distanceBetweenMapStateAndPlayer(state.getValue(), player)) {
+                minDistState = state;
+            }
+        }
+        return minDistState;
+    }
+
+    public static int getAtlasBlockScale(Level level, ItemStack atlas) {
+        MapItemSavedData data = getFirstMapStateFromAtlas(level, atlas);
+        return (1 << (data != null ? data.scale : 0)) * 128;
+    }
+
+    public static String getMapStateDimKey(MapItemSavedData data) {
+        return data.dimension.identifier().toString();
+    }
+
+    public static String getPlayerDimKey(Player player) {
+        return player.level().dimension().identifier().toString();
+    }
+
+    // ================== Finding the atlas ==================
+
+    public static ItemStack getAtlasFromInventory(Inventory inventory) {
+        return inventory.getNonEquipmentItems().stream()
+                .filter(i -> i.is(MapAtlasesMod.MAP_ATLAS))
+                .findFirst().orElse(ItemStack.EMPTY);
+    }
+
+    /** The atlas that is "active" for this player, per the activationLocation config. */
+    public static ItemStack getAtlasFromPlayerByConfig(Player player) {
+        Inventory inventory = player.getInventory();
+        String location = MapAtlasesMod.CONFIG != null ? MapAtlasesMod.CONFIG.activationLocation : "HOTBAR";
+        ItemStack itemStack = ItemStack.EMPTY;
+        if (location.equals("INVENTORY")) {
+            itemStack = getAtlasFromInventory(inventory);
+        } else if (location.equals("HANDS")) {
+            if (inventory.getSelectedItem().is(MapAtlasesMod.MAP_ATLAS)) itemStack = inventory.getSelectedItem();
+        } else {
+            itemStack = inventory.getNonEquipmentItems().stream()
+                    .limit(Inventory.getSelectionSize())
+                    .filter(i -> i.is(MapAtlasesMod.MAP_ATLAS))
+                    .findFirst().orElse(ItemStack.EMPTY);
+        }
+        if (itemStack.isEmpty() && player.getOffhandItem().is(MapAtlasesMod.MAP_ATLAS)) {
+            itemStack = player.getOffhandItem();
+        }
+        if (itemStack.isEmpty() && FabricLoader.getInstance().isModLoaded(MapAtlasesMod.TRINKETS_MOD_ID)) {
+            itemStack = TrinketsCompat.getEquippedAtlas(player);
+        }
+        return itemStack;
+    }
+
+    public static ItemStack createMapItemStackFromId(int id) {
+        ItemStack map = new ItemStack(Items.FILLED_MAP);
+        map.set(DataComponents.MAP_ID, new MapId(id));
+        return map;
     }
 }

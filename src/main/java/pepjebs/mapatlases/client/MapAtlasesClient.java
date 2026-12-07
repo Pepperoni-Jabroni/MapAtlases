@@ -1,101 +1,63 @@
 package pepjebs.mapatlases.client;
 
+import com.mojang.blaze3d.platform.InputConstants;
 import net.fabricmc.api.ClientModInitializer;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
-import net.fabricmc.fabric.api.client.keybinding.v1.KeyBindingHelper;
+import net.fabricmc.fabric.api.client.keymapping.v1.KeyMappingHelper;
+import net.fabricmc.fabric.api.client.networking.v1.ClientPlayConnectionEvents;
 import net.fabricmc.fabric.api.client.networking.v1.ClientPlayNetworking;
-import net.fabricmc.fabric.api.networking.v1.PacketSender;
-import net.minecraft.client.MinecraftClient;
-import net.minecraft.client.gui.screen.ingame.HandledScreens;
-import net.minecraft.client.item.ModelPredicateProviderRegistry;
-import net.minecraft.client.network.ClientPlayNetworkHandler;
-import net.minecraft.client.option.KeyBinding;
-import net.minecraft.client.util.InputUtil;
-import net.minecraft.client.world.ClientWorld;
-import net.minecraft.entity.LivingEntity;
-import net.minecraft.item.ItemStack;
-import net.minecraft.network.PacketByteBuf;
-import net.minecraft.screen.PlayerScreenHandler;
-import net.minecraft.util.Identifier;
-import net.minecraft.world.World;
-import org.lwjgl.glfw.GLFW;
+import net.fabricmc.fabric.api.client.rendering.v1.hud.HudElementRegistry;
+import net.fabricmc.fabric.api.client.rendering.v1.hud.VanillaHudElements;
+import net.minecraft.client.KeyMapping;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.gui.screens.MenuScreens;
 import pepjebs.mapatlases.MapAtlasesMod;
-import pepjebs.mapatlases.lifecycle.MapAtlasesClientLifecycleEvents;
-import pepjebs.mapatlases.lifecycle.MapAtlasesServerLifecycleEvents;
-import pepjebs.mapatlases.networking.MapAtlasesInitAtlasS2CPacket;
+import pepjebs.mapatlases.client.ui.MapAtlasesHUD;
+import pepjebs.mapatlases.networking.ActiveMapPayload;
+import pepjebs.mapatlases.networking.OpenAtlasPayload;
 import pepjebs.mapatlases.screen.MapAtlasesAtlasOverviewScreen;
+import pepjebs.mapatlases.utils.MapAtlasesAccessUtils;
 
 public class MapAtlasesClient implements ClientModInitializer {
 
-    private static final ThreadLocal<Float> worldMapZoomLevel = new ThreadLocal<>();
-    public static KeyBinding displayMapGUIBinding;
-    public static String currentMapStateId = null;
-    public static final Identifier LECTERN_OVERWORLD_ID = new Identifier(MapAtlasesMod.MOD_ID, "entity/lectern_atlas");
-    public static final Identifier LECTERN_NETHER_ID = new Identifier(MapAtlasesMod.MOD_ID, "entity/lectern_atlas_nether");
-    public static final Identifier LECTERN_END_ID = new Identifier(MapAtlasesMod.MOD_ID, "entity/lectern_atlas_end");
-    public static final Identifier LECTERN_OTHER_ID = new Identifier(MapAtlasesMod.MOD_ID, "entity/lectern_atlas_unknown");
+    private static float worldMapZoomLevel = 1.0f;
+    public static KeyMapping displayMapGUIBinding;
+    /** Id of the atlas map the player is currently in, or -1. Sent by the server. */
+    public static int currentMapStateId = -1;
 
     @Override
     public void onInitializeClient() {
-        // Register client screen
-        HandledScreens.register(MapAtlasesMod.ATLAS_OVERVIEW_HANDLER, MapAtlasesAtlasOverviewScreen::new);
+        MenuScreens.register(MapAtlasesMod.ATLAS_OVERVIEW_HANDLER, MapAtlasesAtlasOverviewScreen::new);
 
-        // Register client events
-        ClientTickEvents.END_CLIENT_TICK.register(MapAtlasesClientLifecycleEvents::mapAtlasClientTick);
-        ClientPlayNetworking.registerGlobalReceiver(MapAtlasesInitAtlasS2CPacket.MAP_ATLAS_INIT,
-                MapAtlasesClientLifecycleEvents::mapAtlasClientInit);
-        ClientPlayNetworking.registerGlobalReceiver(MapAtlasesInitAtlasS2CPacket.MAP_ATLAS_SYNC,
-                MapAtlasesClientLifecycleEvents::mapAtlasClientSync);
-        ClientPlayNetworking.registerGlobalReceiver(MapAtlasesServerLifecycleEvents.MAP_ATLAS_ACTIVE_STATE_CHANGE, (
-            MinecraftClient _client,
-            ClientPlayNetworkHandler _handler,
-            PacketByteBuf buf,
-            PacketSender _sender) -> {
-                String str = buf.readString();
-                if (str.compareTo("null") == 0)
-                    currentMapStateId = null;
-                else
-                    currentMapStateId = str;
-            });
+        ClientPlayNetworking.registerGlobalReceiver(ActiveMapPayload.TYPE,
+                (payload, context) -> currentMapStateId = payload.mapId());
+        ClientPlayConnectionEvents.DISCONNECT.register((handler, client) -> currentMapStateId = -1);
 
-        // Register Keybind
-        displayMapGUIBinding = KeyBindingHelper.registerKeyBinding(new KeyBinding(
+        displayMapGUIBinding = KeyMappingHelper.registerKeyMapping(new KeyMapping(
                 "key.map_atlases.open_minimap",
-                InputUtil.Type.KEYSYM,
-                GLFW.GLFW_KEY_M,
-                "category.map_atlases.minimap"
-        ));
+                InputConstants.Type.KEYBOARD,
+                InputConstants.KEY_M,
+                KeyMapping.Category.register(MapAtlasesMod.id("minimap"))));
+        ClientTickEvents.END_CLIENT_TICK.register(MapAtlasesClient::onClientTick);
 
-        // Register ModelPredicate
-        ModelPredicateProviderRegistry.register(
-                MapAtlasesMod.MAP_ATLAS,
-                new Identifier("atlas"),
-                this::getPredicateForAtlas);
+        HudElementRegistry.attachElementAfter(VanillaHudElements.MOB_EFFECTS, MapAtlasesMod.id("minimap"),
+                new MapAtlasesHUD());
     }
 
+    private static void onClientTick(Minecraft client) {
+        while (displayMapGUIBinding.consumeClick()) {
+            if (client.level == null || client.player == null) return;
+            if (MapAtlasesAccessUtils.getAtlasFromPlayerByConfig(client.player).isEmpty()) return;
+            ClientPlayNetworking.send(OpenAtlasPayload.INSTANCE);
+        }
+    }
+
+    /** Scale applied to map markers when maps are drawn in the GUI (see GuiGraphicsExtractorMixin). */
     public static float getWorldMapZoomLevel() {
-        if (worldMapZoomLevel.get() == null) return 1.0f;
-        return worldMapZoomLevel.get();
+        return worldMapZoomLevel;
     }
 
-    public static void setWorldMapZoomLevel(float i) {
-        worldMapZoomLevel.set(i);
-    }
-
-    public float getPredicateForAtlas(
-            ItemStack _stack,
-            ClientWorld world,
-            LivingEntity entity,
-            int _seed) {
-        // Using ClientWorld will render default Atlas in inventories
-        World queryWorld = world;
-        if (queryWorld == null && entity != null)
-            queryWorld = entity.getWorld();
-        if (queryWorld == null)
-            return 0.0f;
-        if (queryWorld.getRegistryKey() == World.OVERWORLD) return 0.1f;
-        if (queryWorld.getRegistryKey() == World.NETHER) return 0.2f;
-        if (queryWorld.getRegistryKey() == World.END) return 0.3f;
-        return 0.0f;
+    public static void setWorldMapZoomLevel(float zoom) {
+        worldMapZoomLevel = zoom;
     }
 }

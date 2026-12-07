@@ -1,4 +1,4 @@
 {
-  "replace": false,
-  "icon": "map_atlases:gui/slots/atlas_slot"
+  "icon": "map_atlases:container/slots/atlas",
+  "validator_predicates": ["trinkets:default"]
 }

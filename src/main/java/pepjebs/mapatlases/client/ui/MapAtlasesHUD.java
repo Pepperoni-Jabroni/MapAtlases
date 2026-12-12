@@ -3,10 +3,9 @@ package pepjebs.mapatlases.client.ui;
 import net.fabricmc.api.EnvType;
 import net.fabricmc.api.Environment;
 import net.fabricmc.fabric.api.client.rendering.v1.hud.HudElement;
-import net.minecraft.client.DeltaTracker;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
-import net.minecraft.client.renderer.RenderPipelines;
+import net.minecraft.client.gui.GuiPipeline;
 import net.minecraft.client.renderer.state.MapRenderState;
 import net.minecraft.client.resources.sounds.SimpleSoundInstance;
 import net.minecraft.core.BlockPos;
@@ -33,7 +32,7 @@ public class MapAtlasesHUD implements HudElement {
     private int currentMapId = -1;
 
     @Override
-    public void extractRenderState(GuiGraphicsExtractor graphics, DeltaTracker deltaTracker) {
+    public void extractRenderState(GuiGraphicsExtractor graphics) {
         Minecraft client = Minecraft.getInstance();
         if (shouldDraw(client)) {
             renderMapHUD(client, graphics);
@@ -61,7 +60,7 @@ public class MapAtlasesHUD implements HudElement {
         if (curMapId != currentMapId) {
             if (currentMapId != -1) {
                 client.getSoundManager().play(SimpleSoundInstance.forUI(
-                        MapAtlasesMod.ATLAS_PAGE_TURN_SOUND_EVENT, 1.0F, MapAtlasesMod.soundScalar()));
+                        net.minecraft.core.registries.BuiltInRegistries.SOUND_EVENT.wrapAsHolder(MapAtlasesMod.ATLAS_PAGE_TURN_SOUND_EVENT), 1.0F, MapAtlasesMod.soundScalar()));
             }
             currentMapId = curMapId;
         }
@@ -93,7 +92,7 @@ public class MapAtlasesHUD implements HudElement {
             }
         }
 
-        graphics.blit(RenderPipelines.GUI_TEXTURED, MAP_BACKGROUND, x, y, 0, 0,
+        graphics.blit(GuiPipeline.TEXTURED, MAP_BACKGROUND, x, y, 0, 0,
                 mapBgScaledSize, mapBgScaledSize, mapBgScaledSize, mapBgScaledSize);
 
         // Map data
@@ -111,7 +110,7 @@ public class MapAtlasesHUD implements HudElement {
         pose.popMatrix();
         MapAtlasesClient.setWorldMapZoomLevel(1.0f);
 
-        graphics.blit(RenderPipelines.GUI_TEXTURED, MAP_FOREGROUND, x, y, 0, 0,
+        graphics.blit(GuiPipeline.TEXTURED, MAP_FOREGROUND, x, y, 0, 0,
                 mapBgScaledSize, mapBgScaledSize, mapBgScaledSize, mapBgScaledSize);
 
         // Coords and biome under the map

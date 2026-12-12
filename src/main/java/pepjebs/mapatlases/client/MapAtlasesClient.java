@@ -10,7 +10,10 @@ import net.fabricmc.fabric.api.client.rendering.v1.hud.HudElementRegistry;
 import net.fabricmc.fabric.api.client.rendering.v1.hud.VanillaHudElements;
 import net.minecraft.client.KeyMapping;
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.core.registries.BuiltInClientRegistries;
 import net.minecraft.client.gui.screens.MenuScreens;
+import net.minecraft.core.Registry;
+import pepjebs.mapatlases.screen.MapAtlasesAtlasOverviewScreenHandler;
 import pepjebs.mapatlases.MapAtlasesMod;
 import pepjebs.mapatlases.client.ui.MapAtlasesHUD;
 import pepjebs.mapatlases.networking.ActiveMapPayload;
@@ -27,7 +30,10 @@ public class MapAtlasesClient implements ClientModInitializer {
 
     @Override
     public void onInitializeClient() {
-        MenuScreens.register(MapAtlasesMod.ATLAS_OVERVIEW_HANDLER, MapAtlasesAtlasOverviewScreen::new);
+        // 26.4: menu screens live in a client registry, keyed by the menu type's id
+        Registry.register(BuiltInClientRegistries.MENU_SCREEN, MapAtlasesMod.id("atlas_overview"),
+                (MenuScreens.ScreenConstructor<MapAtlasesAtlasOverviewScreenHandler, MapAtlasesAtlasOverviewScreen>)
+                        MapAtlasesAtlasOverviewScreen::new);
 
         ClientPlayNetworking.registerGlobalReceiver(ActiveMapPayload.TYPE,
                 (payload, context) -> currentMapStateId = payload.mapId());

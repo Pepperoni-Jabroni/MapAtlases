@@ -5,7 +5,7 @@ import net.minecraft.ChatFormatting;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.client.gui.screens.inventory.AbstractContainerScreen;
 import net.minecraft.client.input.MouseButtonEvent;
-import net.minecraft.client.renderer.RenderPipelines;
+import net.minecraft.client.gui.GuiPipeline;
 import net.minecraft.client.renderer.Sheets;
 import net.minecraft.client.renderer.state.MapRenderState;
 import net.minecraft.client.resources.model.sprite.SpriteId;
@@ -92,7 +92,7 @@ public class MapAtlasesAtlasOverviewScreen extends AbstractContainerScreen<MapAt
             currentWorldSelected = initialWorldSelected;
         }
         net.minecraft.client.Minecraft.getInstance().getSoundManager().play(
-                SimpleSoundInstance.forUI(MapAtlasesMod.ATLAS_OPEN_SOUND_EVENT, 1.0F, MapAtlasesMod.soundScalar()));
+                SimpleSoundInstance.forUI(net.minecraft.core.registries.BuiltInRegistries.SOUND_EVENT.wrapAsHolder(MapAtlasesMod.ATLAS_OPEN_SOUND_EVENT), 1.0F, MapAtlasesMod.soundScalar()));
     }
 
     private static MapAtlasesConfig config() {
@@ -100,7 +100,9 @@ public class MapAtlasesAtlasOverviewScreen extends AbstractContainerScreen<MapAt
     }
 
     @Override
-    public void extractRenderState(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float partialTick) {
+    public void extractRenderState(GuiGraphicsExtractor graphics) {
+        int mouseX = graphics.mouseX();
+        int mouseY = graphics.mouseY();
         if (minecraft == null || minecraft.player == null || minecraft.level == null) return;
         int atlasBgScaledSize = getAtlasBgScaledSize();
         double drawnMapBufferSize = atlasBgScaledSize / 18.0;
@@ -113,7 +115,7 @@ public class MapAtlasesAtlasOverviewScreen extends AbstractContainerScreen<MapAt
 
         double y = (height / 2.0) - (atlasBgScaledSize / 2.0);
         double x = (width / 2.0) - (atlasBgScaledSize / 2.0);
-        graphics.blit(RenderPipelines.GUI_TEXTURED, ATLAS_BACKGROUND, (int) x, (int) y, 0, 0,
+        graphics.blit(GuiPipeline.TEXTURED, ATLAS_BACKGROUND, (int) x, (int) y, 0, 0,
                 atlasBgScaledSize, atlasBgScaledSize, atlasBgScaledSize, atlasBgScaledSize);
 
         drawDimensionSelectors(graphics, x, y, atlasBgScaledSize);
@@ -136,7 +138,7 @@ public class MapAtlasesAtlasOverviewScreen extends AbstractContainerScreen<MapAt
         }
         MapAtlasesClient.setWorldMapZoomLevel(1);
 
-        graphics.blit(RenderPipelines.GUI_TEXTURED, ATLAS_FOREGROUND, (int) x, (int) y, 0, 0,
+        graphics.blit(GuiPipeline.TEXTURED, ATLAS_FOREGROUND, (int) x, (int) y, 0, 0,
                 atlasBgScaledSize, atlasBgScaledSize, atlasBgScaledSize, atlasBgScaledSize);
 
         drawDimensionTooltip(graphics, x, y, atlasBgScaledSize);
@@ -493,7 +495,7 @@ public class MapAtlasesAtlasOverviewScreen extends AbstractContainerScreen<MapAt
             String dim = dimensions.get(targetIdx);
             int scaledWidth = calcScaledWidth(100);
             Identifier selectionPage = dim.equals(currentWorldSelected) ? PAGE_SELECTED : PAGE_UNSELECTED;
-            graphics.blit(RenderPipelines.GUI_TEXTURED, selectionPage,
+            graphics.blit(GuiPipeline.TEXTURED, selectionPage,
                     (int) x + (int) (29.5 / 32.0 * atlasBgScaledSize),
                     (int) y + (int) (i * (4 / 32.0 * atlasBgScaledSize)) + (int) (1.0 / 16.0 * atlasBgScaledSize),
                     0, 0, scaledWidth, scaledWidth, scaledWidth, scaledWidth);
@@ -504,7 +506,7 @@ public class MapAtlasesAtlasOverviewScreen extends AbstractContainerScreen<MapAt
                 default -> PAGE_OTHER;
             };
             scaledWidth = calcScaledWidth(75);
-            graphics.blit(RenderPipelines.GUI_TEXTURED, dimensionPage,
+            graphics.blit(GuiPipeline.TEXTURED, dimensionPage,
                     (int) x + (int) (30.0 / 32.0 * atlasBgScaledSize),
                     (int) y + (int) (i * (4 / 32.0 * atlasBgScaledSize)) + (int) (4.0 / 64.0 * atlasBgScaledSize),
                     0, 0, scaledWidth, scaledWidth, scaledWidth, scaledWidth);
@@ -544,7 +546,7 @@ public class MapAtlasesAtlasOverviewScreen extends AbstractContainerScreen<MapAt
             pose.pushMatrix();
             pose.translate(tabX + scaledWidth, tabY);
             pose.scale(-1, 1);
-            graphics.blit(RenderPipelines.GUI_TEXTURED, selected ? PAGE_SELECTED : PAGE_UNSELECTED, 0, 0, 0, 0,
+            graphics.blit(GuiPipeline.TEXTURED, selected ? PAGE_SELECTED : PAGE_UNSELECTED, 0, 0, 0, 0,
                     scaledWidth, scaledWidth, scaledWidth, scaledWidth);
             pose.popMatrix();
             // The marker itself
@@ -555,7 +557,7 @@ public class MapAtlasesAtlasOverviewScreen extends AbstractContainerScreen<MapAt
             pose.translate((float) x, (float) (y + (int) (k * (4 / 32.0 * atlasBgScaledSize))
                     + (int) (1.75 / 16.0 * atlasBgScaledSize)));
             pose.rotate((float) Math.toRadians(decoration.rot() * 360 / 16.0F));
-            graphics.blitSprite(RenderPipelines.GUI_TEXTURED, sprite, -iconSize / 2, -iconSize / 2, iconSize, iconSize);
+            graphics.blitSprite(GuiPipeline.TEXTURED, sprite, -iconSize / 2, -iconSize / 2, iconSize, iconSize);
             pose.popMatrix();
         }
     }
